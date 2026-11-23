@@ -1,130 +1,100 @@
 package com.example.backend.controller;
 
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.example.backend.config.CurrentUser;
 import com.example.backend.dto.ApiResponse;
-import com.example.backend.entity.Message;
+import com.example.backend.dto.PageResponse;
+import com.example.backend.dto.conversation.ConversationMemberResponse;
+import com.example.backend.dto.conversation.ConversationResponse;
 import com.example.backend.service.ConversationService;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-
+/**
+ * 会话列表、详情和已读接口。
+ */
 @RestController
-@RequestMapping("/conversations")
-@CrossOrigin(origins = "*")
+@RequestMapping("/api/v1/conversations")
 public class ConversationController {
 
-    @Autowired
-    private ConversationService conversationService;
+    private final ConversationService conversationService;
 
     /**
-     * 获取或创建对话
-     * POST /conversations?user1Id={user1Id}&user2Id={user2Id}
+     * 创建会话接口控制器。
+     *
+     * @param conversationService 会话服务
      */
-    @PostMapping
-    public ResponseEntity<ApiResponse<ConversationService.ConversationDto>> getOrCreateConversation(
-            @RequestParam Long user1Id,
-            @RequestParam Long user2Id) {
-        
-        try {
-            conversationService.getOrCreateConversation(user1Id, user2Id);
-            // 获取转换后的DTO
-            List<ConversationService.ConversationDto> conversations = 
-                conversationService.getUserConversations(user1Id, 0, 100);
-            
-            ConversationService.ConversationDto targetConv = conversations.stream()
-                    .filter(c -> c.getOtherUser().getId().equals(user2Id))
-                    .findFirst()
-                    .orElse(null);
-            
-            return ResponseEntity.ok(ApiResponse.success(targetConv));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
+    public ConversationController(ConversationService conversationService) {
+        this.conversationService = conversationService;
     }
 
     /**
-     * 获取用户的对话列表
-     * GET /conversations/user/{userId}?page=0&size=10
+     * 分页获取当前用户参与的会话。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param page 页码
+     * @param size 每页数量
+     * @return 会话分页数据
      */
-    @GetMapping("/user/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getUserConversations(
-            @PathVariable Long userId,
+    @GetMapping
+    public ApiResponse<PageResponse<ConversationResponse>> list(
+            @CurrentUser Long currentUserId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<ConversationService.ConversationDto> conversations = 
-                conversationService.getUserConversations(userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", conversations);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
+        Pageable pageable = PageRequest.of(
+                Math.max(page, 0),
+                Math.min(Math.max(size, 1), 100),
+                Sort.unsorted());
+        return ApiResponse.success(PageResponse.from(
+                conversationService.listForUser(currentUserId, pageable)));
     }
 
     /**
-     * 获取对话详情（包含完整消息历史）
-     * GET /conversations/{conversationId}?userId={userId}
+     * 获取当前用户有权访问的会话详情。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param conversationId 会话 ID
+     * @return 会话详情
      */
     @GetMapping("/{conversationId}")
-    public ResponseEntity<ApiResponse<ConversationService.ConversationDetailDto>> getConversationDetail(
-            @PathVariable Long conversationId,
-            @RequestParam Long userId) {
-        
-        try {
-            ConversationService.ConversationDetailDto detail = 
-                conversationService.getConversationDetail(conversationId, userId);
-            return ResponseEntity.ok(ApiResponse.success(detail));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
+    public ApiResponse<ConversationResponse> get(
+            @CurrentUser Long currentUserId,
+            @PathVariable Long conversationId) {
+        return ApiResponse.success(conversationService.getForUser(currentUserId, conversationId));
     }
 
     /**
-     * 获取两个用户之间的消息历史
-     * GET /conversations/between?userId={userId}&otherUserId={otherUserId}
+     * 将当前用户在该会话中的未读消息数清零。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param conversationId 会话 ID
+     * @return 更新后的成员未读信息
      */
-    @GetMapping("/between")
-    public ResponseEntity<ApiResponse<List<Message>>> getMessagesBetweenUsers(
-            @RequestParam Long userId,
-            @RequestParam Long otherUserId) {
-        
-        try {
-            List<Message> messages = conversationService.getMessagesBetweenUsers(userId, otherUserId);
-            return ResponseEntity.ok(ApiResponse.success(messages));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
+    @PatchMapping("/{conversationId}/read")
+    public ApiResponse<ConversationMemberResponse> markRead(
+            @CurrentUser Long currentUserId,
+            @PathVariable Long conversationId) {
+        return ApiResponse.success("已标记为已读", conversationService.markRead(currentUserId, conversationId));
     }
 
     /**
-     * 删除对话
-     * DELETE /conversations/{conversationId}?userId={userId}
+     * 归档当前用户有权归档的会话。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param conversationId 会话 ID
+     * @return 归档后的会话
      */
-    @DeleteMapping("/{conversationId}")
-    public ResponseEntity<ApiResponse<Void>> deleteConversation(
-            @PathVariable Long conversationId,
-            @RequestParam Long userId) {
-        
-        try {
-            conversationService.deleteConversation(conversationId, userId);
-            return ResponseEntity.ok(ApiResponse.success(null));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
+    @PatchMapping("/{conversationId}/archive")
+    public ApiResponse<ConversationResponse> archive(
+            @CurrentUser Long currentUserId,
+            @PathVariable Long conversationId) {
+        return ApiResponse.success("会话已归档", conversationService.archive(currentUserId, conversationId));
     }
 }

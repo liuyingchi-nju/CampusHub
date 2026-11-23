@@ -1,85 +1,210 @@
 package com.example.backend.entity;
-import com.fasterxml.jackson.annotation.JsonProperty;
-import jakarta.persistence.*;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.Check;
+
+import com.example.backend.domain.Statuses.UserStatus;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+
+/**
+ * CampusHub 用户实体。
+ */
 @Entity
-@Table(name = "users")
+@Table(name = "user", indexes = {
+        @Index(name = "idx_user_name", columnList = "name"),
+        @Index(name = "idx_user_school", columnList = "school_id"),
+        @Index(name = "idx_user_status", columnList = "status")
+}, uniqueConstraints = {
+        @UniqueConstraint(name = "uk_user_phone", columnNames = "phone"),
+        @UniqueConstraint(name = "uk_user_student", columnNames = "student_id")
+})
+@Check(constraints = "credit_score >= 0 AND rating_avg >= 0 AND rating_avg <= 5")
 public class User {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "name", nullable = false, length = 50)
+    @Column(nullable = false, length = 64)
     private String name;
 
-    @Column(name = "phone", nullable = false, unique = true, length = 20)
+    @Column(nullable = false, length = 20)
     private String phone;
 
-    @Column(name = "password", nullable = false, length = 100)
+    @Column(nullable = false, length = 255)
     private String password;
 
-    @Column(name = "score_num")
-    private Long scoreNum;
+    @Column(name = "credit_score", nullable = false)
+    private Integer creditScore = 70;
 
-    @Column(name = "token")
-    private String token;
+    @Column(name = "avatar_url", length = 512)
+    private String avatarUrl;
 
-    @Column(name = "average_score")
-    private Double averageScore;
+    @Column(name = "created_at", nullable = false)
+    private LocalDateTime createdAt;
 
-    @Column(name = "avatar_path")
-    private String avatarPath;
+    @Column(name = "updated_at", nullable = false)
+    private LocalDateTime updatedAt;
 
-    
-    @Column(name = "is_admin")
-    private boolean isAdmin;
+    @Column(name = "school_id")
+    private Long schoolId;
 
-    @Column(name = "is_super_admin")
-    private boolean isSuperAdmin;
+    @Column(name = "student_id", length = 64)
+    private String studentId;
 
-    public User() {}
+    @Column(name = "rating_avg", nullable = false, precision = 3, scale = 2)
+    private BigDecimal ratingAvg = BigDecimal.ZERO.setScale(2);
 
-    public User(String name, String phone, String password) {
-        this.name = name;
-        this.phone = phone;
-        this.password = password;
-        this.scoreNum = 0L;
-        this.isAdmin = false;
-        this.isSuperAdmin = false;
+    @Column(nullable = false)
+    private Integer status = UserStatus.NORMAL.code();
+
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
+
+    /**
+     * 在首次入库前初始化时间和默认状态。
+     */
+    @PrePersist
+    public void prePersist() {
+        LocalDateTime now = LocalDateTime.now();
+        if (createdAt == null) {
+            createdAt = now;
+        }
+        if (updatedAt == null) {
+            updatedAt = now;
+        }
+        if (creditScore == null) {
+            creditScore = 70;
+        }
+        if (ratingAvg == null) {
+            ratingAvg = BigDecimal.ZERO.setScale(2);
+        }
+        if (status == null) {
+            status = UserStatus.NORMAL.code();
+        }
     }
 
-    // Getters and Setters
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
+    /**
+     * 在更新前刷新更新时间。
+     */
+    @PreUpdate
+    public void preUpdate() {
+        updatedAt = LocalDateTime.now();
+    }
 
-    public String getName() { return name; }
-    public void setName(String name) { this.name = name; }
+    public Long getId() {
+        return id;
+    }
 
-    public String getPhone() { return phone; }
-    public void setPhone(String phone) { this.phone = phone; }
+    public void setId(Long id) {
+        this.id = id;
+    }
 
-    public String getPassword() { return password; }
-    public void setPassword(String password) { this.password = password; }
+    public String getName() {
+        return name;
+    }
 
-    public Long getScoreNum() { return scoreNum; }
-    public void setScoreNum(Long scoreNum) { this.scoreNum = scoreNum; }
+    public void setName(String name) {
+        this.name = name;
+    }
 
-    public String getToken() { return token; }
-    public void setToken(String token) { this.token = token; }
+    public String getPhone() {
+        return phone;
+    }
 
-    public Double getAverageScore() { return averageScore; }
-    public void setAverageScore(Double averageScore) { this.averageScore = averageScore; }
+    public void setPhone(String phone) {
+        this.phone = phone;
+    }
 
-    public String getAvatarPath() { return avatarPath; }
-    public void setAvatarPath(String avatarPath) { this.avatarPath = avatarPath; }
+    public String getPassword() {
+        return password;
+    }
 
-    
-    @JsonProperty("isAdmin")
-    public boolean isAdmin() { return isAdmin; }
-    public void setAdmin(boolean admin) { isAdmin = admin; }
+    public void setPassword(String password) {
+        this.password = password;
+    }
 
-    @JsonProperty("isSuperAdmin")
-    public boolean isSuperAdmin() { return isSuperAdmin; }
-    public void setSuperAdmin(boolean superAdmin) { isSuperAdmin = superAdmin; }
+    public Integer getCreditScore() {
+        return creditScore;
+    }
+
+    public void setCreditScore(Integer creditScore) {
+        this.creditScore = creditScore;
+    }
+
+    public String getAvatarUrl() {
+        return avatarUrl;
+    }
+
+    public void setAvatarUrl(String avatarUrl) {
+        this.avatarUrl = avatarUrl;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(LocalDateTime createdAt) {
+        this.createdAt = createdAt;
+    }
+
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+
+    public Long getSchoolId() {
+        return schoolId;
+    }
+
+    public void setSchoolId(Long schoolId) {
+        this.schoolId = schoolId;
+    }
+
+    public String getStudentId() {
+        return studentId;
+    }
+
+    public void setStudentId(String studentId) {
+        this.studentId = studentId;
+    }
+
+    public BigDecimal getRatingAvg() {
+        return ratingAvg;
+    }
+
+    public void setRatingAvg(BigDecimal ratingAvg) {
+        this.ratingAvg = ratingAvg;
+    }
+
+    public Integer getStatus() {
+        return status;
+    }
+
+    public void setStatus(Integer status) {
+        this.status = status;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
+    }
 }

@@ -22,6 +22,8 @@ dist/
 build/
 
 frontend/.cache/
+backend/.mvn/
+
 .cache/
 .next/
 .nuxt/

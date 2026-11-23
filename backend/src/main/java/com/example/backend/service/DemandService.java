@@ -1,281 +1,395 @@
 package com.example.backend.service;
 
-import com.example.backend.entity.Demand;
-import com.example.backend.entity.User;
-import com.example.backend.repository.DemandRepository;
-import com.example.backend.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.domain.Specification;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import jakarta.persistence.criteria.Predicate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import com.example.backend.domain.Statuses.DemandStatus;
+import com.example.backend.dto.demand.DemandRequest;
+import com.example.backend.dto.demand.DemandResponse;
+import com.example.backend.entity.Demand;
+import com.example.backend.entity.Acceptance;
+import com.example.backend.entity.User;
+import com.example.backend.domain.Statuses.AcceptanceStatus;
+import com.example.backend.exception.BusinessException;
+import com.example.backend.repository.AcceptanceRepository;
+import com.example.backend.repository.DemandRepository;
+
+import jakarta.persistence.criteria.Predicate;
+
+/**
+ * 需求发布、查询、编辑和状态维护业务服务。
+ */
 @Service
 public class DemandService {
 
-    @Autowired
-    private DemandRepository demandRepository;
+    private final DemandRepository demandRepository;
+    private final AcceptanceRepository acceptanceRepository;
+    private final UserService userService;
+    private final ConversationService conversationService;
 
-    @Autowired
-    private UserRepository userRepository;
-
-    // 通过ID获取Demand
-    public Optional<Demand> getDemandById(Long id) {
-        return demandRepository.findById(id);
+    /**
+     * 创建需求服务。
+     *
+     * @param demandRepository 需求仓库
+     * @param acceptanceRepository 接单仓库
+     * @param userService 用户服务
+     * @param conversationService 会话服务
+     */
+    public DemandService(
+            DemandRepository demandRepository,
+            AcceptanceRepository acceptanceRepository,
+            UserService userService,
+            ConversationService conversationService) {
+        this.demandRepository = demandRepository;
+        this.acceptanceRepository = acceptanceRepository;
+        this.userService = userService;
+        this.conversationService = conversationService;
     }
 
-    // 多条件组合搜索筛选分页查找（增强版：支持标题、内容、作者昵称搜索）
-    public Page<Demand> searchDemands(Long publisherId, String category, String status,
-                                       String location, LocalDateTime deadlineStart,
-                                       LocalDateTime deadlineEnd, Double minReward,
-                                       Double maxReward, String keyword, String authorNickname,
-                                       Pageable pageable) {
-        Specification<Demand> spec = (root, query, cb) -> {
+    /**
+     * 发布需求并自动创建需求群聊。
+     *
+     * @param publisherId 发布者 ID
+     * @param request 需求内容
+     * @return 新需求
+     */
+    @Transactional
+    public DemandResponse create(Long publisherId, DemandRequest request) {
+        User publisher = userService.requireActiveUser(publisherId);
+        validateDeadline(request.deadline());
+
+        Demand demand = new Demand();
+        demand.setPublisher(publisher);
+        boolean publishImmediately = request.publishImmediately() == null || request.publishImmediately();
+        demand.setStatus(publishImmediately
+                ? DemandStatus.OPEN.code()
+                : DemandStatus.DRAFT.code());
+        applyRequest(demand, request);
+        demand.setAcceptedPerson(0);
+        Demand saved = demandRepository.save(demand);
+        if (publishImmediately) {
+            conversationService.createGroupForDemand(saved);
+        }
+        return DemandResponse.from(saved);
+    }
+
+    /**
+     * 获取未删除需求详情。
+     *
+     * @param demandId 需求 ID
+     * @return 需求详情
+     */
+    @Transactional(readOnly = true)
+    public DemandResponse get(Long currentUserId, Long demandId) {
+        Demand demand = requireDemand(demandId);
+        if (demand.getStatus() == DemandStatus.DRAFT.code()
+                && !demand.getPublisher().getId().equals(currentUserId)) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "需求不存在");
+        }
+        return DemandResponse.from(demand);
+    }
+
+    /**
+     * 分页筛选需求。
+     *
+     * @param publisherId 发布者 ID
+     * @param currentUserId 当前用户 ID
+     * @param schoolId 学校 ID
+     * @param category 分类
+     * @param status 状态
+     * @param keyword 标题或正文关键词
+     * @param pageable 分页参数
+     * @return 需求分页结果
+     */
+    @Transactional(readOnly = true)
+    public Page<DemandResponse> search(
+            Long currentUserId,
+            Long publisherId,
+            Long schoolId,
+            String category,
+            Integer status,
+            String keyword,
+            Pageable pageable) {
+        Specification<Demand> specification = (root, query, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
-            
-            // 发布者ID精确匹配
+            predicates.add(builder.isNull(root.get("deletedAt")));
             if (publisherId != null) {
-                predicates.add(cb.equal(root.get("publisherId"), publisherId));
+                predicates.add(builder.equal(root.get("publisher").get("id"), publisherId));
             }
-            
-            // 分类精确匹配
-            if (category != null && !category.isEmpty()) {
-                predicates.add(cb.equal(root.get("category"), category));
+            if (schoolId != null) {
+                predicates.add(builder.equal(root.get("schoolId"), schoolId));
             }
-            
-            // 状态精确匹配
-            if (status != null && !status.isEmpty()) {
-                predicates.add(cb.equal(root.get("status"), status));
+            if (StringUtils.hasText(category)) {
+                predicates.add(builder.equal(root.get("category"), category.trim()));
             }
-            
-            // 位置模糊搜索
-            if (location != null && !location.isEmpty()) {
-                predicates.add(cb.like(root.get("location"), "%" + location + "%"));
+            if (status != null) {
+                predicates.add(builder.equal(root.get("status"), status));
+            } else if (publisherId == null || !publisherId.equals(currentUserId)) {
+                predicates.add(builder.notEqual(root.get("status"), DemandStatus.DRAFT.code()));
             }
-            
-            // 截止时间范围
-            if (deadlineStart != null) {
-                predicates.add(cb.greaterThanOrEqualTo(root.get("deadline"), deadlineStart));
+            if (StringUtils.hasText(keyword)) {
+                String pattern = "%" + keyword.trim().toLowerCase() + "%";
+                predicates.add(builder.or(
+                        builder.like(builder.lower(root.get("title")), pattern),
+                        builder.like(builder.lower(root.get("content")), pattern)));
             }
-            if (deadlineEnd != null) {
-                predicates.add(cb.lessThanOrEqualTo(root.get("deadline"), deadlineEnd));
-            }
-            
-            // 奖励金额范围
-            if (minReward != null) {
-                predicates.add(cb.greaterThanOrEqualTo(root.get("reward"), minReward));
-            }
-            if (maxReward != null) {
-                predicates.add(cb.lessThanOrEqualTo(root.get("reward"), maxReward));
-            }
-            
-            // 关键词搜索（标题或描述）
-            if (keyword != null && !keyword.isEmpty()) {
-                Predicate titleLike = cb.like(root.get("title"), "%" + keyword + "%");
-                Predicate descLike = cb.like(root.get("description"), "%" + keyword + "%");
-                predicates.add(cb.or(titleLike, descLike));
-            }
-            
-            // 作者昵称搜索（关联User表）
-            if (authorNickname != null && !authorNickname.isEmpty()) {
-                // 使用子查询或JOIN查询用户表
-                var subquery = query.subquery(Long.class);
-                var subRoot = subquery.from(User.class);
-                subquery.select(subRoot.get("id"))
-                        .where(cb.like(subRoot.get("name"), "%" + authorNickname + "%"));
-                predicates.add(root.get("publisherId").in(subquery));
-            }
-            
-            // 排除已删除的状态
-            predicates.add(cb.notEqual(root.get("status"), "DELETED"));
-            
-            // 去重（因为关联查询可能导致重复）
-            query.distinct(true);
-            
-            return cb.and(predicates.toArray(new Predicate[0]));
+            return builder.and(predicates.toArray(Predicate[]::new));
         };
-        
-        return demandRepository.findAll(spec, pageable);
+        return demandRepository.findAll(specification, pageable).map(DemandResponse::from);
     }
 
-    // 简化版搜索（支持标题/内容和作者昵称）
-    public Page<Demand> searchDemandsSimple(Long publisherId, String category, String status, 
-                                             String keyword, String authorNickname, Pageable pageable) {
-        Specification<Demand> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            
-            if (publisherId != null) {
-                predicates.add(cb.equal(root.get("publisherId"), publisherId));
-            }
-            if (category != null && !category.isEmpty()) {
-                predicates.add(cb.equal(root.get("category"), category));
-            }
-            if (status != null && !status.isEmpty()) {
-                predicates.add(cb.equal(root.get("status"), status));
-            }
-            
-            // 关键词搜索（标题或描述）
-            if (keyword != null && !keyword.isEmpty()) {
-                Predicate titleLike = cb.like(root.get("title"), "%" + keyword + "%");
-                Predicate descLike = cb.like(root.get("description"), "%" + keyword + "%");
-                predicates.add(cb.or(titleLike, descLike));
-            }
-            
-            // 作者昵称搜索
-            if (authorNickname != null && !authorNickname.isEmpty()) {
-                var subquery = query.subquery(Long.class);
-                var subRoot = subquery.from(User.class);
-                subquery.select(subRoot.get("id"))
-                        .where(cb.like(subRoot.get("name"), "%" + authorNickname + "%"));
-                predicates.add(root.get("publisherId").in(subquery));
-            }
-            
-            predicates.add(cb.notEqual(root.get("status"), "DELETED"));
-            
-            query.distinct(true);
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        
-        return demandRepository.findAll(spec, pageable);
-    }
-
-    // 更改需求状态
+    /**
+     * 修改尚未被接单的需求。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param demandId 需求 ID
+     * @param request 新需求内容
+     * @return 更新后的需求
+     */
     @Transactional
-    public boolean updateDemandStatus(Long id, String newStatus) {
-        Optional<Demand> demandOpt = demandRepository.findById(id);
-        if (demandOpt.isPresent()) {
-            Demand demand = demandOpt.get();
-            if (isValidStatusTransition(demand.getStatus(), newStatus)) {
-                int updated = demandRepository.updateStatus(id, newStatus, LocalDateTime.now());
-                return updated > 0;
-            }
+    public DemandResponse update(Long currentUserId, Long demandId, DemandRequest request) {
+        Demand demand = requireDemand(demandId);
+        requirePublisher(currentUserId, demand);
+        if ((demand.getStatus() != DemandStatus.DRAFT.code()
+                && demand.getStatus() != DemandStatus.OPEN.code())
+                || demand.getAcceptedPerson() > 0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "需求已进入接单流程，不能修改");
         }
-        return false;
+        validateDeadline(request.deadline());
+        applyRequest(demand, request);
+        return DemandResponse.from(demandRepository.save(demand));
     }
 
-    // 重置需求状态()（管理员操作 + 普通用户回退操作）
+    /**
+     * 软删除尚未进入接单流程的需求。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param demandId 需求 ID
+     */
     @Transactional
-    public boolean resetStatus(Long id, String newStatus) {
-        Optional<Demand> demandOpt = demandRepository.findById(id);
-        if (demandOpt.isPresent()) {
-            Demand demand = demandOpt.get();
-            int updated = demandRepository.updateStatus(id, newStatus, LocalDateTime.now());
-            return updated > 0;
+    public void delete(Long currentUserId, Long demandId) {
+        Demand demand = requireDemand(demandId);
+        requirePublisher(currentUserId, demand);
+        if (demand.getAcceptedPerson() > 0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "存在接单记录，不能删除需求");
         }
-        return false;
+        demand.setDeletedAt(LocalDateTime.now());
+        demand.setStatus(DemandStatus.CANCELLED.code());
+        demandRepository.save(demand);
     }
 
-
-
-    // 发布需求
+    /**
+     * 将草稿需求发布为可接单状态并创建需求群聊。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param demandId 需求 ID
+     * @return 已发布需求
+     */
     @Transactional
-    public Demand publishDemand(Demand demand) {
-        demand.setStatus("PENDING");
-        demand.setCreatedAt(LocalDateTime.now());
-        demand.setUpdatedAt(LocalDateTime.now());
-        return demandRepository.save(demand);
-    }
-
-    // 编辑已存在的需求
-    @Transactional
-    public Optional<Demand> editDemand(Long id, Demand updatedDemand, Long publisherId) {
-        Optional<Demand> existingOpt = demandRepository.findById(id);
-        
-        if (existingOpt.isPresent()) {
-            Demand existing = existingOpt.get();
-            
-            if (existing.getPublisherId().equals(publisherId) && 
-                ("PENDING".equals(existing.getStatus()) || "REJECTED".equals(existing.getStatus()))) {
-                
-                if (updatedDemand.getTitle() != null) existing.setTitle(updatedDemand.getTitle());
-                if (updatedDemand.getDescription() != null) existing.setDescription(updatedDemand.getDescription());
-                if (updatedDemand.getCategory() != null) existing.setCategory(updatedDemand.getCategory());
-                if (updatedDemand.getLocation() != null) existing.setLocation(updatedDemand.getLocation());
-                if (updatedDemand.getDeadline() != null) existing.setDeadline(updatedDemand.getDeadline());
-                if (updatedDemand.getReward() != null) existing.setReward(updatedDemand.getReward());
-                if (updatedDemand.getPictureUrls() != null) existing.setPictureUrls(updatedDemand.getPictureUrls());
-                
-                existing.setUpdatedAt(LocalDateTime.now());
-                return Optional.of(demandRepository.save(existing));
-            }
+    public DemandResponse publish(Long currentUserId, Long demandId) {
+        Demand demand = lockDemand(demandId);
+        requirePublisher(currentUserId, demand);
+        if (demand.getStatus() != DemandStatus.DRAFT.code()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "只有草稿需求可以发布");
         }
-        return Optional.empty();
-    }
-
-    // 删除需求（软删除）
-    @Transactional
-    public boolean deleteDemand(Long id, Long publisherId) {
-        Optional<Demand> demandOpt = demandRepository.findById(id);
-        if (demandOpt.isPresent()) {
-            Demand demand = demandOpt.get();
-            if (demand.getPublisherId().equals(publisherId) && "PENDING".equals(demand.getStatus())) {
-                demand.setStatus("DELETED");
-                demand.setUpdatedAt(LocalDateTime.now());
-                demandRepository.save(demand);
-                return true;
-            }
+        if (demand.getDeadline() != null && !demand.getDeadline().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请先更新已过期的接取截止时间");
         }
-        return false;
+        demand.setStatus(DemandStatus.OPEN.code());
+        Demand saved = demandRepository.save(demand);
+        conversationService.createGroupForDemand(saved);
+        return DemandResponse.from(saved);
     }
 
-    // 获取某个发布者的所有需求
-    public Page<Demand> getDemandsByPublisher(Long publisherId, Pageable pageable) {
-        return demandRepository.findByPublisherId(publisherId, pageable);
-    }
-
-    // 获取所有进行中的需求
-    public Page<Demand> getActiveDemands(Pageable pageable) {
-        Specification<Demand> spec = (root, query, cb) -> {
-            Predicate pending = cb.equal(root.get("status"), "PENDING");
-            Predicate accepted = cb.equal(root.get("status"), "ACCEPTED");
-            return cb.or(pending, accepted);
-        };
-        return demandRepository.findAll(spec, pageable);
-    }
-
-    // 更新订单ID
+    /**
+     * 需求发布者取消需求，同时取消所有待确认和进行中的接单。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param demandId 需求 ID
+     * @param reason 取消原因
+     * @return 已取消需求
+     */
     @Transactional
-    public boolean updateOrderId(Long demandId, Long orderId) {
-        int updated = demandRepository.updateOrderId(demandId, orderId);
-        return updated > 0;
+    public DemandResponse cancel(Long currentUserId, Long demandId, String reason) {
+        Demand demand = lockDemand(demandId);
+        requirePublisher(currentUserId, demand);
+        if (demand.getStatus() == DemandStatus.COMPLETED.code()
+                || demand.getStatus() == DemandStatus.CANCELLED.code()
+                || demand.getStatus() == DemandStatus.EXPIRED.code()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "当前需求状态不能取消");
+        }
+
+        User publisher = demand.getPublisher();
+        LocalDateTime now = LocalDateTime.now();
+        List<Acceptance> cancellable = acceptanceRepository.findAllByDemand_IdAndStatusIn(
+                demandId,
+                List.of(
+                        AcceptanceStatus.PENDING.code(),
+                        AcceptanceStatus.IN_PROGRESS.code()));
+        for (Acceptance acceptance : cancellable) {
+            acceptance.setStatus(AcceptanceStatus.CANCELLED.code());
+            acceptance.setCancelledBy(publisher);
+            acceptance.setCancelledAt(now);
+            acceptance.setCancelReason(reason);
+            acceptanceRepository.save(acceptance);
+            conversationService.leaveGroup(demandId, acceptance.getAcceptor().getId());
+        }
+        demand.setAcceptedPerson(Math.max(0, demand.getAcceptedPerson() - cancellable.size()));
+        demand.setStatus(DemandStatus.CANCELLED.code());
+        Demand saved = demandRepository.save(demand);
+        conversationService.archiveDemandConversations(demandId);
+        return DemandResponse.from(saved);
     }
 
-    // 根据发布者ID获取用户昵称
-    public String getPublisherNickname(Long publisherId) {
-        return userRepository.findById(publisherId)
-                .map(User::getName)
-                .orElse("未知用户");
+    /**
+     * 获取未删除需求实体。
+     *
+     * @param demandId 需求 ID
+     * @return 需求实体
+     */
+    @Transactional(readOnly = true)
+    public Demand requireDemand(Long demandId) {
+        return demandRepository.findByIdAndDeletedAtIsNull(demandId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "需求不存在"));
     }
 
-    // 批量获取需求对应的发布者昵称（用于列表展示）
-    public Map<Long, String> getPublisherNicknames(List<Demand> demands) {
-        Set<Long> publisherIds = demands.stream()
-                .map(Demand::getPublisherId)
-                .collect(Collectors.toSet());
-        
-        List<User> users = userRepository.findAllById(publisherIds);
-        return users.stream()
-                .collect(Collectors.toMap(User::getId, User::getName, (a, b) -> a));
+    /**
+     * 使用行锁读取需求，供接单并发控制使用。
+     *
+     * @param demandId 需求 ID
+     * @return 被锁定的需求
+     */
+    @Transactional
+    public Demand lockDemand(Long demandId) {
+        return demandRepository.findLockedById(demandId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "需求不存在"));
     }
 
-    // 验证状态转换是否合法
-    private boolean isValidStatusTransition(String currentStatus, String newStatus) {
-        return switch (currentStatus) {
-            case "PENDING" -> Set.of("ACCEPTED", "CANCELLED", "EXPIRED", "DELETED").contains(newStatus);
-            case "ACCEPTED" -> Set.of("COMPLETED", "CANCELLED").contains(newStatus);
-            case "REJECTED" -> Set.of("PENDING", "DELETED").contains(newStatus);
-            case "COMPLETED", "CANCELLED", "EXPIRED", "DELETED" -> false;
-            default -> false;
-        };
+    /**
+     * 新增接单后重新计算需求状态。
+     *
+     * @param demand 需求实体
+     */
+    @Transactional
+    public void refreshAfterAcceptanceAdded(Demand demand) {
+        if (demand.getAcceptedPerson() >= demand.getNeedPerson()) {
+            demand.setStatus(DemandStatus.IN_PROGRESS.code());
+        } else if (!isDeadlinePassed(demand)) {
+            demand.setStatus(DemandStatus.OPEN.code());
+        }
+        demandRepository.save(demand);
+    }
+
+    /**
+     * 取消或过期接单后释放名额并恢复需求状态。
+     *
+     * @param demand 需求实体
+     */
+    @Transactional
+    public void refreshAfterAcceptanceReleased(Demand demand) {
+        if (demand.getStatus() == DemandStatus.COMPLETED.code()
+                || demand.getStatus() == DemandStatus.CANCELLED.code()
+                || demand.getStatus() == DemandStatus.EXPIRED.code()) {
+            return;
+        }
+        if (demand.getAcceptedPerson() <= 0) {
+            demand.setStatus(isDeadlinePassed(demand)
+                    ? DemandStatus.EXPIRED.code()
+                    : DemandStatus.OPEN.code());
+        } else if (!isDeadlinePassed(demand)
+                && demand.getAcceptedPerson() < demand.getNeedPerson()) {
+            demand.setStatus(DemandStatus.OPEN.code());
+        } else {
+            demand.setStatus(DemandStatus.IN_PROGRESS.code());
+        }
+        demandRepository.save(demand);
+    }
+
+    /**
+     * 将所有有效接单完成后标记需求完成。
+     *
+     * @param demand 需求实体
+     */
+    @Transactional
+    public void markCompleted(Demand demand) {
+        demand.setStatus(DemandStatus.COMPLETED.code());
+        demandRepository.save(demand);
+    }
+
+    /**
+     * 将截止时间已过且完全没有接单的需求标记为过期。
+     */
+    @Transactional
+    public void expirePastDeadlineDemands() {
+        LocalDateTime now = LocalDateTime.now();
+        demandRepository.findAllByStatusInAndDeadlineBeforeAndDeletedAtIsNull(
+                        List.of(DemandStatus.OPEN.code()),
+                        now)
+                .forEach(demand -> {
+                    demand.setStatus(demand.getAcceptedPerson() > 0
+                            ? DemandStatus.IN_PROGRESS.code()
+                            : DemandStatus.EXPIRED.code());
+                    demandRepository.save(demand);
+                });
+    }
+
+    /**
+     * 将请求字段写入需求实体。
+     *
+     * @param demand 需求实体
+     * @param request 请求内容
+     */
+    private void applyRequest(Demand demand, DemandRequest request) {
+        demand.setTitle(request.title().trim());
+        demand.setContent(request.content().trim());
+        demand.setPicturesUrl(request.picturesUrl() == null ? List.of() : List.copyOf(request.picturesUrl()));
+        demand.setScheduledTime(request.scheduledTime());
+        demand.setSchoolId(request.schoolId());
+        demand.setCategory(request.category().trim());
+        demand.setLocation(request.location() == null ? null : request.location().trim());
+        demand.setDeadline(request.deadline());
+        demand.setNeedPerson(request.needPerson());
+    }
+
+    /**
+     * 校验发布者身份。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param demand 需求实体
+     */
+    private void requirePublisher(Long currentUserId, Demand demand) {
+        if (!demand.getPublisher().getId().equals(currentUserId)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "只有需求发布者可以执行此操作");
+        }
+    }
+
+    /**
+     * 校验截止时间。
+     *
+     * @param deadline 截止时间
+     */
+    private void validateDeadline(LocalDateTime deadline) {
+        if (deadline != null && !deadline.isAfter(LocalDateTime.now())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "接取截止时间必须晚于当前时间");
+        }
+    }
+
+    /**
+     * 判断需求接取截止时间是否已经经过。
+     *
+     * @param demand 需求实体
+     * @return 是否已过截止时间
+     */
+    private boolean isDeadlinePassed(Demand demand) {
+        return demand.getDeadline() != null && !demand.getDeadline().isAfter(LocalDateTime.now());
     }
 }

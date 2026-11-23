@@ -1,322 +1,95 @@
 package com.example.backend.controller;
 
-import com.example.backend.dto.ApiResponse;
-import com.example.backend.entity.Message;
-import com.example.backend.service.MessageService;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import com.example.backend.config.CurrentUser;
+import com.example.backend.dto.ApiResponse;
+import com.example.backend.dto.PageResponse;
+import com.example.backend.dto.message.MessageResponse;
+import com.example.backend.dto.message.SendMessageRequest;
+import com.example.backend.service.MessageService;
 
+import jakarta.validation.Valid;
+
+/**
+ * 消息发送、查询和撤回接口。
+ */
 @RestController
-@RequestMapping("/messages")
-@CrossOrigin(origins = "*")
+@RequestMapping("/api/v1")
 public class MessageController {
 
-    @Autowired
-    private MessageService messageService;
+    private final MessageService messageService;
 
     /**
-     * 发送消息
-     * POST /messages/send?senderId={senderId}&receiverId={receiverId}
-     * Body: {"content": "message content"}
+     * 创建消息接口控制器。
+     *
+     * @param messageService 消息服务
      */
-    @PostMapping("/send")
-    public ResponseEntity<ApiResponse<Message>> sendMessage(
-            @RequestParam Long senderId,
-            @RequestParam Long receiverId,
-            @RequestBody Map<String, String> requestBody) {
-        
-        try {
-            String content = requestBody.get("content");
-            if (content == null || content.trim().isEmpty()) {
-                return ResponseEntity.badRequest()
-                        .body(ApiResponse.error(400, "消息内容不能为空"));
-            }
-            
-            Message message = messageService.sendMessage(senderId, receiverId, content);
-            return ResponseEntity.status(HttpStatus.CREATED)
-                    .body(ApiResponse.success(message));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
+    public MessageController(MessageService messageService) {
+        this.messageService = messageService;
     }
 
     /**
-     * 获取对话中的消息（分页）
-     * GET /messages/conversation/{conversationId}?userId={userId}&page=0&size=10
+     * 分页获取会话消息。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param conversationId 会话 ID
+     * @param page 页码
+     * @param size 每页数量
+     * @return 消息分页数据
      */
-    @GetMapping("/conversation/{conversationId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getMessagesByConversation(
+    @GetMapping("/conversations/{conversationId}/messages")
+    public ApiResponse<PageResponse<MessageResponse>> list(
+            @CurrentUser Long currentUserId,
             @PathVariable Long conversationId,
-            @RequestParam Long userId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<Message> messages = messageService.getMessagesByConversation(conversationId, userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", messages);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
+            @RequestParam(defaultValue = "20") int size) {
+        Pageable pageable = PageRequest.of(
+                Math.max(page, 0),
+                Math.min(Math.max(size, 1), 100));
+        return ApiResponse.success(PageResponse.from(
+                messageService.list(currentUserId, conversationId, pageable)));
     }
 
     /**
-     * 获取对话中的所有消息（完整历史）
-     * GET /messages/conversation/{conversationId}/all?userId={userId}
+     * 向会话发送文字或图片消息。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param conversationId 会话 ID
+     * @param request 消息内容
+     * @return HTTP 201 和新消息
      */
-    @GetMapping("/conversation/{conversationId}/all")
-    public ResponseEntity<ApiResponse<List<Message>>> getAllMessagesInConversation(
+    @PostMapping("/conversations/{conversationId}/messages")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<MessageResponse> send(
+            @CurrentUser Long currentUserId,
             @PathVariable Long conversationId,
-            @RequestParam Long userId) {
-        
-        try {
-            List<Message> messages = messageService.getAllMessagesInConversation(conversationId, userId);
-            return ResponseEntity.ok(ApiResponse.success(messages));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
+            @Valid @RequestBody SendMessageRequest request) {
+        return ApiResponse.created(messageService.send(currentUserId, conversationId, request));
     }
 
     /**
-     * 获取单条消息
-     * GET /messages/{messageId}
+     * 撤回自己发送的消息。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param messageId 消息 ID
+     * @return 撤回后的消息
      */
-    @GetMapping("/{messageId}")
-    public ResponseEntity<ApiResponse<Message>> getMessageById(@PathVariable Long messageId) {
-        try {
-            Message message = messageService.getMessageById(messageId);
-            return ResponseEntity.ok(ApiResponse.success(message));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 标记消息为已读
-     * PATCH /messages/{messageId}/read?userId={userId}
-     */
-    @PatchMapping("/{messageId}/read")
-    public ResponseEntity<ApiResponse<Integer>> markMessageAsRead(
-            @PathVariable Long messageId,
-            @RequestParam Long userId) {
-        
-        try {
-            int updated = messageService.markMessageAsRead(messageId, userId);
-            if (updated > 0) {
-                return ResponseEntity.ok(ApiResponse.success(updated));
-            } else {
-                return ResponseEntity.ok(ApiResponse.success(0));
-            }
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
-    }
-
-    /**
-     * 标记与特定用户的所有消息为已读
-     * PATCH /messages/read/all?userId={userId}&senderId={senderId}
-     */
-    @PatchMapping("/read/all")
-    public ResponseEntity<ApiResponse<Integer>> markAllMessagesAsReadWithUser(
-            @RequestParam Long userId,
-            @RequestParam Long senderId) {
-        
-        try {
-            int updated = messageService.markAllMessagesAsReadWithUser(userId, senderId);
-            return ResponseEntity.ok(ApiResponse.success(updated));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
-    }
-
-    /**
-     * 标记对话中的所有消息为已读
-     * PATCH /messages/read/conversation/{conversationId}?userId={userId}
-     */
-    @PatchMapping("/read/conversation/{conversationId}")
-    public ResponseEntity<ApiResponse<Integer>> markAllMessagesAsReadInConversation(
-            @PathVariable Long conversationId,
-            @RequestParam Long userId) {
-        
-        try {
-            int updated = messageService.markAllMessagesAsReadInConversation(conversationId, userId);
-            return ResponseEntity.ok(ApiResponse.success(updated));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取用户未读消息总数
-     * GET /messages/unread/count/{userId}
-     */
-    @GetMapping("/unread/count/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Long>>> getTotalUnreadCount(@PathVariable Long userId) {
-        try {
-            long count = messageService.getTotalUnreadCount(userId);
-            Map<String, Long> response = new HashMap<>();
-            response.put("unreadCount", count);
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取用户与特定用户的未读消息数
-     * GET /messages/unread/between?userId={userId}&otherUserId={otherUserId}
-     */
-    @GetMapping("/unread/between")
-    public ResponseEntity<ApiResponse<Map<String, Long>>> getUnreadCountWithUser(
-            @RequestParam Long userId,
-            @RequestParam Long otherUserId) {
-        
-        try {
-            long count = messageService.getUnreadCountWithUser(userId, otherUserId);
-            Map<String, Long> response = new HashMap<>();
-            response.put("unreadCount", count);
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取用户接收的最新消息
-     * GET /messages/received/{userId}?page=0&size=10
-     */
-    @GetMapping("/received/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getLatestReceivedMessages(
-            @PathVariable Long userId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<Message> messages = messageService.getLatestReceivedMessages(userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", messages);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取用户发送的最新消息
-     * GET /messages/sent/{userId}?page=0&size=10
-     */
-    @GetMapping("/sent/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getLatestSentMessages(
-            @PathVariable Long userId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<Message> messages = messageService.getLatestSentMessages(userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", messages);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取用户所有相关消息（按时间倒序）
-     * GET /messages/all/{userId}?page=0&size=10
-     */
-    @GetMapping("/all/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getAllUserMessages(
-            @PathVariable Long userId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<Message> messages = messageService.getAllUserMessages(userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", messages);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 获取按对话分组的最新消息列表（类似微信首页）
-     * GET /messages/latest/grouped/{userId}?page=0&size=10
-     */
-    @GetMapping("/latest/grouped/{userId}")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getLatestMessagesGroupedByConversation(
-            @PathVariable Long userId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        
-        try {
-            List<MessageService.LatestConversationMessageDto> messages = 
-                messageService.getLatestMessagesGroupedByConversation(userId, page, size);
-            
-            Map<String, Object> response = new HashMap<>();
-            response.put("content", messages);
-            response.put("currentPage", page);
-            response.put("pageSize", size);
-            
-            return ResponseEntity.ok(ApiResponse.success(response));
-        } catch (RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(ApiResponse.error(404, e.getMessage()));
-        }
-    }
-
-    /**
-     * 删除消息
-     * DELETE /messages/{messageId}?userId={userId}
-     */
-    @DeleteMapping("/{messageId}")
-    public ResponseEntity<ApiResponse<Void>> deleteMessage(
-            @PathVariable Long messageId,
-            @RequestParam Long userId) {
-        
-        try {
-            messageService.deleteMessage(messageId, userId);
-            return ResponseEntity.ok(ApiResponse.success(null));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400, e.getMessage()));
-        }
+    @PatchMapping("/messages/{messageId}/withdraw")
+    public ApiResponse<MessageResponse> withdraw(
+            @CurrentUser Long currentUserId,
+            @PathVariable Long messageId) {
+        return ApiResponse.success("消息已撤回", messageService.withdraw(currentUserId, messageId));
     }
 }

@@ -1,38 +1,52 @@
 package com.example.backend.entity;
-import jakarta.persistence.*;
-import java.time.LocalDateTime;
 
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.hibernate.annotations.Check;
+
+import com.example.backend.domain.Statuses.DemandStatus;
+import com.example.backend.domain.StringListJsonConverter;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+
+/**
+ * 校园需求实体。
+ */
 @Entity
-@Table(name = "demands")
+@Table(name = "demand", indexes = {
+        @Index(name = "idx_demand_publisher", columnList = "publisher_id"),
+        @Index(name = "idx_demand_status", columnList = "status"),
+        @Index(name = "idx_demand_school", columnList = "school_id"),
+        @Index(name = "idx_demand_category", columnList = "category"),
+        @Index(name = "idx_demand_deadline", columnList = "deadline")
+})
+@Check(constraints = "need_person >= 1 AND accepted_person >= 0 AND accepted_person <= need_person")
 public class Demand {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "title", nullable = false, length = 100)
-    private String title;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "publisher_id", nullable = false)
+    private User publisher;
 
-    @Column(name = "description", nullable = true)
-    private String description;
-
-    @Column(name = "category", nullable = false, length = 50)
-    private String category;
-
-    @Column(name = "publisher_id", nullable = false)
-    private Long publisherId;
-
-    @Column(name = "status", nullable = false, length = 20)
-    private String status;
-
-    @Column(name = "location", length = 100)
-    private String location;
-
-    @Column(name = "deadline")
-    private LocalDateTime deadline;
-
-    @Column(name = "reward")
-    private Double reward;
+    @Column(nullable = false)
+    private Integer status = DemandStatus.OPEN.code();
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
@@ -40,66 +54,198 @@ public class Demand {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
-    @Column(name = "order_id")
-    private Long orderId;
+    @Column(nullable = false, length = 120)
+    private String title;
 
-    @Column(name = "picture_urls")
-    private String pictureUrls;
+    @Column(nullable = false, columnDefinition = "TEXT")
+    private String content;
 
-    public Demand() {}
+    @Convert(converter = StringListJsonConverter.class)
+    @Column(name = "pictures_url", columnDefinition = "JSON")
+    private List<String> picturesUrl = new ArrayList<>();
 
-    public Demand(String title, String description, String category, Long publisherId, 
-                  String location, LocalDateTime deadline, Double reward, String pictureUrls) {
-        this.title = title;
-        this.description = description;
-        this.category = category;
-        this.publisherId = publisherId;
-        this.status = "PENDING";
-        this.location = location;
-        this.deadline = deadline;
-        this.reward = reward;
-        this.pictureUrls = pictureUrls;
-        this.createdAt = LocalDateTime.now();
-        this.updatedAt = LocalDateTime.now();
+    @Column(name = "time")
+    private LocalDateTime scheduledTime;
+
+    @Column(name = "school_id", nullable = false)
+    private Long schoolId;
+
+    @Column(nullable = false, length = 32)
+    private String category;
+
+    @Column(length = 255)
+    private String location;
+
+    private LocalDateTime deadline;
+
+    @Column(name = "need_person", nullable = false)
+    private Integer needPerson = 1;
+
+    @Column(name = "accepted_person", nullable = false)
+    private Integer acceptedPerson = 0;
+
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
+
+    /**
+     * 在首次入库前初始化时间和默认值。
+     */
+    @PrePersist
+    public void prePersist() {
+        LocalDateTime now = LocalDateTime.now();
+        if (createdAt == null) {
+            createdAt = now;
+        }
+        if (updatedAt == null) {
+            updatedAt = now;
+        }
+        if (status == null) {
+            status = DemandStatus.OPEN.code();
+        }
+        if (needPerson == null) {
+            needPerson = 1;
+        }
+        if (acceptedPerson == null) {
+            acceptedPerson = 0;
+        }
+        if (picturesUrl == null) {
+            picturesUrl = new ArrayList<>();
+        }
     }
 
-    // Getters and Setters
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
+    /**
+     * 在更新前刷新更新时间。
+     */
+    @PreUpdate
+    public void preUpdate() {
+        updatedAt = LocalDateTime.now();
+    }
 
-    public String getTitle() { return title; }
-    public void setTitle(String title) { this.title = title; }
+    public Long getId() {
+        return id;
+    }
 
-    public String getDescription() { return description; }
-    public void setDescription(String description) { this.description = description; }
+    public void setId(Long id) {
+        this.id = id;
+    }
 
-    public String getCategory() { return category; }
-    public void setCategory(String category) { this.category = category; }
+    public User getPublisher() {
+        return publisher;
+    }
 
-    public Long getPublisherId() { return publisherId; }
-    public void setPublisherId(Long publisherId) { this.publisherId = publisherId; }
+    public void setPublisher(User publisher) {
+        this.publisher = publisher;
+    }
 
-    public String getStatus() { return status; }
-    public void setStatus(String status) { this.status = status; }
+    public Integer getStatus() {
+        return status;
+    }
 
-    public String getLocation() { return location; }
-    public void setLocation(String location) { this.location = location; }
+    public void setStatus(Integer status) {
+        this.status = status;
+    }
 
-    public LocalDateTime getDeadline() { return deadline; }
-    public void setDeadline(LocalDateTime deadline) { this.deadline = deadline; }
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
 
-    public Double getReward() { return reward; }
-    public void setReward(Double reward) { this.reward = reward; }
+    public void setCreatedAt(LocalDateTime createdAt) {
+        this.createdAt = createdAt;
+    }
 
-    public LocalDateTime getCreatedAt() { return createdAt; }
-    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+    public LocalDateTime getUpdatedAt() {
+        return updatedAt;
+    }
 
-    public LocalDateTime getUpdatedAt() { return updatedAt; }
-    public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
 
-    public Long getOrderId() { return orderId; }
-    public void setOrderId(Long orderId) { this.orderId = orderId; }
+    public String getTitle() {
+        return title;
+    }
 
-    public String getPictureUrls() { return pictureUrls; }
-    public void setPictureUrls(String pictureUrls) { this.pictureUrls = pictureUrls; }
+    public void setTitle(String title) {
+        this.title = title;
+    }
+
+    public String getContent() {
+        return content;
+    }
+
+    public void setContent(String content) {
+        this.content = content;
+    }
+
+    public List<String> getPicturesUrl() {
+        return picturesUrl;
+    }
+
+    public void setPicturesUrl(List<String> picturesUrl) {
+        this.picturesUrl = picturesUrl;
+    }
+
+    public LocalDateTime getScheduledTime() {
+        return scheduledTime;
+    }
+
+    public void setScheduledTime(LocalDateTime scheduledTime) {
+        this.scheduledTime = scheduledTime;
+    }
+
+    public Long getSchoolId() {
+        return schoolId;
+    }
+
+    public void setSchoolId(Long schoolId) {
+        this.schoolId = schoolId;
+    }
+
+    public String getCategory() {
+        return category;
+    }
+
+    public void setCategory(String category) {
+        this.category = category;
+    }
+
+    public String getLocation() {
+        return location;
+    }
+
+    public void setLocation(String location) {
+        this.location = location;
+    }
+
+    public LocalDateTime getDeadline() {
+        return deadline;
+    }
+
+    public void setDeadline(LocalDateTime deadline) {
+        this.deadline = deadline;
+    }
+
+    public Integer getNeedPerson() {
+        return needPerson;
+    }
+
+    public void setNeedPerson(Integer needPerson) {
+        this.needPerson = needPerson;
+    }
+
+    public Integer getAcceptedPerson() {
+        return acceptedPerson;
+    }
+
+    public void setAcceptedPerson(Integer acceptedPerson) {
+        this.acceptedPerson = acceptedPerson;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
+    }
 }

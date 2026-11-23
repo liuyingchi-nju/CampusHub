@@ -1,337 +1,173 @@
 package com.example.backend.service;
 
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
+import java.time.LocalDateTime;
 
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
+import com.example.backend.domain.Statuses.UserStatus;
+import com.example.backend.dto.auth.LoginRequest;
+import com.example.backend.dto.auth.LoginResponse;
+import com.example.backend.dto.auth.RegisterRequest;
+import com.example.backend.dto.user.UpdateProfileRequest;
+import com.example.backend.dto.user.UserResponse;
 import com.example.backend.entity.User;
+import com.example.backend.exception.BusinessException;
 import com.example.backend.repository.UserRepository;
 
+/**
+ * 用户注册、登录、资料和账号状态业务服务。
+ */
 @Service
 public class UserService {
 
-    @Autowired
-    private UserRepository userRepository;
-
-    // ========== 用户注册和登录 ==========
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final TokenService tokenService;
 
     /**
-     * 用户注册
+     * 创建用户服务。
+     *
+     * @param userRepository 用户仓库
+     * @param passwordEncoder 密码编码器
+     * @param tokenService 令牌服务
      */
-    @Transactional
-    public User register(String phone, String password) {
-        // 检查手机号是否已存在
-        if (userRepository.existsByPhone(phone)) {
-            throw new RuntimeException("手机号已注册");
-        }
-
-        if (phone == null || phone.isEmpty()) {
-            throw new RuntimeException("密码必须至少6位");
-        }
-
-        // 创建新用户
-        User user = new User("user"+phone, phone, md5(password));
-        user.setScoreNum(0L);
-        user.setAverageScore(null);
-        user.setAdmin(false);
-        user.setSuperAdmin(false);
-
-        return userRepository.save(user);
+    public UserService(
+            UserRepository userRepository,
+            PasswordEncoder passwordEncoder,
+            TokenService tokenService) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.tokenService = tokenService;
     }
 
     /**
-     * 用户登录
+     * 注册普通用户。
+     *
+     * @param request 注册请求
+     * @return 新用户公开信息
      */
     @Transactional
-    public User login(String phone, String password) {
-        Optional<User> userOpt = userRepository.findByPhone(phone);
-        if (userOpt.isEmpty()) {
-            throw new RuntimeException("用户不存在");
+    public UserResponse register(RegisterRequest request) {
+        if (userRepository.existsByPhoneAndDeletedAtIsNull(request.phone())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "手机号已注册");
+        }
+        String studentId = normalizeOptional(request.studentId());
+        if (studentId != null && userRepository.existsByStudentIdAndDeletedAtIsNull(studentId)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "学号已注册");
         }
 
-        User user = userOpt.get();
-        if (!user.getPassword().equals(md5(password))) {
-            throw new RuntimeException("密码错误");
-        }
+        User user = new User();
+        user.setName(request.name().trim());
+        user.setPhone(request.phone().trim());
+        user.setPassword(passwordEncoder.encode(request.password()));
+        user.setSchoolId(request.schoolId());
+        user.setStudentId(studentId);
+        user.setStatus(UserStatus.NORMAL.code());
+        return UserResponse.from(userRepository.save(user));
+    }
 
-        // 生成token
-        String token = UUID.randomUUID().toString().replace("-", "");
-        user.setToken(token);
-        userRepository.updateToken(user.getId(), token);
+    /**
+     * 校验手机号和密码并签发访问令牌。
+     *
+     * @param request 登录请求
+     * @return 登录结果和用户信息
+     */
+    @Transactional(readOnly = true)
+    public LoginResponse login(LoginRequest request) {
+        User user = userRepository.findByPhoneAndDeletedAtIsNull(request.phone().trim())
+                .orElseThrow(() -> new BusinessException(HttpStatus.UNAUTHORIZED, "手机号或密码错误"));
+        if (user.getStatus() != UserStatus.NORMAL.code()) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "账号不可用");
+        }
+        if (!passwordEncoder.matches(request.password(), user.getPassword())) {
+            throw new BusinessException(HttpStatus.UNAUTHORIZED, "手机号或密码错误");
+        }
+        TokenService.IssuedToken issuedToken = tokenService.issue(user.getId());
+        return new LoginResponse(issuedToken.token(), issuedToken.expiresAt(), UserResponse.from(user));
+    }
+
+    /**
+     * 获取可用用户。
+     *
+     * @param userId 用户 ID
+     * @return 用户实体
+     */
+    @Transactional(readOnly = true)
+    public User requireActiveUser(Long userId) {
+        User user = userRepository.findByIdAndDeletedAtIsNull(userId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "用户不存在"));
+        if (user.getStatus() != UserStatus.NORMAL.code()) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "账号不可用");
+        }
         return user;
     }
 
     /**
-     * 用户登出
+     * 获取用户公开信息。
+     *
+     * @param userId 用户 ID
+     * @return 用户公开信息
+     */
+    @Transactional(readOnly = true)
+    public UserResponse getUser(Long userId) {
+        return UserResponse.from(requireActiveUser(userId));
+    }
+
+    /**
+     * 修改当前用户资料。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param request 资料修改请求
+     * @return 更新后的用户公开信息
      */
     @Transactional
-    public void logout(Long userId) {
-        userRepository.clearToken(userId);
-    }
-
-    /**
-     * 根据token获取用户信息
-     */
-    public User getUserByToken(String token) {
-        return userRepository.findByValidToken(token)
-                .orElseThrow(() -> new RuntimeException("无效的token"));
-    }
-
-    // ========== 用户信息管理 ==========
-
-    /**
-     * 获取用户基本信息
-     */
-    public User getUserById(Long id) {
-        return userRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("用户不存在"));
-    }
-
-    /**
-     * 更新用户信息
-     */
-    @Transactional
-    public User updateUser(Long userId, String name, String avatarPath) {
-        User user = getUserById(userId);
-
-        if (name != null && !name.isEmpty()) {
-            user.setName(name);
+    public UserResponse updateProfile(Long currentUserId, UpdateProfileRequest request) {
+        User user = requireActiveUser(currentUserId);
+        if (StringUtils.hasText(request.name())) {
+            user.setName(request.name().trim());
         }
-        if (avatarPath != null) {
-            user.setAvatarPath(avatarPath);
+        if (request.avatarUrl() != null) {
+            user.setAvatarUrl(normalizeOptional(request.avatarUrl()));
         }
-
-        return userRepository.save(user);
-    }
-
-    /**
-     * 修改密码
-     */
-    @Transactional
-    public void changePassword(Long userId, String oldPassword, String newPassword) {
-        User user = getUserById(userId);
-
-        if (!user.getPassword().equals(md5(oldPassword))) {
-            throw new RuntimeException("原密码错误");
+        if (request.schoolId() != null) {
+            user.setSchoolId(request.schoolId());
         }
-
-        user.setPassword(md5(newPassword));
-        userRepository.save(user);
-    }
-
-    /**
-     * 重置密码（管理员操作）
-     */
-    @Transactional
-    public void resetPassword(Long userId, String newPassword) {
-        User user = getUserById(userId);
-        user.setPassword(md5(newPassword));
-        userRepository.save(user);
-    }
-
-    /**
-     * 删除用户
-     */
-    @Transactional
-    public void deleteUser(Long userId) {
-        User user = getUserById(userId);
-        // 不能删除超级管理员
-        if (user.isSuperAdmin()) {
-            throw new RuntimeException("不能删除超级管理员账号");
-        }
-        userRepository.delete(user);
-    }
-
-    // ========== 管理员相关操作 ==========
-
-    /**
-     * 设置为管理员
-     */
-    @Transactional
-    public void setAdmin(Long userId, boolean isAdmin) {
-        User user = getUserById(userId);
-        // 不能修改超级管理员的权限
-        if (user.isSuperAdmin()) {
-            throw new RuntimeException("不能修改超级管理员的权限");
-        }
-        user.setAdmin(isAdmin);
-        userRepository.save(user);
-    }
-
-    /**
-     * 获取所有管理员
-     */
-    public List<User> getAllAdmins() {
-        return userRepository.findAllAdmins();
-    }
-
-    /**
-     * 检查是否是管理员
-     */
-    public boolean isAdmin(Long userId) {
-        User user = getUserById(userId);
-        return user.isAdmin() || user.isSuperAdmin();
-    }
-
-    /**
-     * 检查是否是超级管理员
-     */
-    public boolean isSuperAdmin(Long userId) {
-        User user = getUserById(userId);
-        return user.isSuperAdmin();
-    }
-
-    // ========== 评分相关功能 ==========
-
-    /**
-     * 更新用户评分
-     * @param userId 被评价的用户ID
-     * @param newScore 新评分（1-5）
-     */
-    @Transactional
-    public void updateUserScore(Long userId, int newScore) {
-        User user = getUserById(userId);
-
-        Long currentScoreNum = user.getScoreNum() != null ? user.getScoreNum() : 0L;
-        Double currentAverage = user.getAverageScore() != null ? user.getAverageScore() : 0.0;
-
-        // 计算新的平均分
-        double totalScore = currentAverage * currentScoreNum + newScore;
-        long newScoreNum = currentScoreNum + 1;
-        double newAverage = totalScore / newScoreNum;
-
-        // 保留两位小数
-        newAverage = Math.round(newAverage * 100) / 100.0;
-
-        userRepository.updateUserScore(userId, newAverage, newScoreNum);
-    }
-
-    /**
-     * 获取用户评分信息
-     */
-    public ScoreInfo getUserScoreInfo(Long userId) {
-        User user = getUserById(userId);
-        ScoreInfo info = new ScoreInfo();
-        info.setUserId(user.getId());
-        info.setUserName(user.getName());
-        info.setAverageScore(user.getAverageScore() != null ? user.getAverageScore() : 0.0);
-        info.setScoreNum(user.getScoreNum() != null ? user.getScoreNum() : 0L);
-        return info;
-    }
-
-    /**
-     * 获取评分排行榜
-     */
-    public List<User> getScoreRanking(int limit) {
-        Pageable pageable = PageRequest.of(0, limit);
-        return userRepository.findByOrderByAverageScoreDesc(pageable);
-    }
-
-    // ========== 分页和列表查询 ==========
-
-    /**
-     * 分页获取所有用户
-     */
-    public Page<User> getAllUsers(int page, int size) {
-        Pageable pageable = PageRequest.of(page, size);
-        return userRepository.findAllByOrderByIdDesc(pageable);
-    }
-
-    /**
-     * 搜索用户
-     */
-    public List<User> searchUsers(String keyword) {
-        return userRepository.findByNameContaining(keyword);
-    }
-
-    /**
-     * 获取所有普通用户（非管理员）
-     */
-    public List<User> getAllNormalUsers() {
-        return userRepository.findAllNormalUsers();
-    }
-
-    // ========== 统计信息 ==========
-
-    /**
-     * 获取平台统计信息
-     */
-    public PlatformStatistics getPlatformStatistics() {
-        PlatformStatistics stats = new PlatformStatistics();
-        stats.setTotalUsers(userRepository.count());
-        stats.setTotalAdmins(userRepository.countAdmins());
-        stats.setUsersWithAvatar(userRepository.countUsersWithAvatar());
-        stats.setUsersWithHighScore(userRepository.countUsersWithScoreAbove(4.0));
-        return stats;
-    }
-
-    // ========== 辅助类 ==========
-
-    /**
-     * MD5加密
-     */
-    private String md5(String input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] digest = md.digest(input.getBytes());
-            StringBuilder sb = new StringBuilder();
-            for (byte b : digest) {
-                sb.append(String.format("%02x", b));
+        if (request.studentId() != null) {
+            String studentId = normalizeOptional(request.studentId());
+            if (studentId != null
+                    && !studentId.equals(user.getStudentId())
+                    && userRepository.existsByStudentIdAndDeletedAtIsNull(studentId)) {
+                throw new BusinessException(HttpStatus.CONFLICT, "学号已注册");
             }
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("MD5加密失败", e);
+            user.setStudentId(studentId);
         }
-    }
-
-    // ========== 内部类 ==========
-
-    /**
-     * 评分信息类
-     */
-    public static class ScoreInfo {
-        private Long userId;
-        private String userName;
-        private Double averageScore;
-        private Long scoreNum;
-
-        // Getters and Setters
-        public Long getUserId() { return userId; }
-        public void setUserId(Long userId) { this.userId = userId; }
-        public String getUserName() { return userName; }
-        public void setUserName(String userName) { this.userName = userName; }
-        public Double getAverageScore() { return averageScore; }
-        public void setAverageScore(Double averageScore) { this.averageScore = averageScore; }
-        public Long getScoreNum() { return scoreNum; }
-        public void setScoreNum(Long scoreNum) { this.scoreNum = scoreNum; }
+        return UserResponse.from(userRepository.save(user));
     }
 
     /**
-     * 平台统计信息类
+     * 注销当前用户账号并保留业务历史。
+     *
+     * @param currentUserId 当前用户 ID
      */
-    public static class PlatformStatistics {
-        private long totalUsers;
-        private long totalAdmins;
-        private long usersWithAvatar;
-        private long usersWithHighScore;
+    @Transactional
+    public void cancelAccount(Long currentUserId) {
+        User user = requireActiveUser(currentUserId);
+        user.setStatus(UserStatus.CANCELLED.code());
+        user.setDeletedAt(LocalDateTime.now());
+        userRepository.save(user);
+    }
 
-        // Getters and Setters
-        public long getTotalUsers() { return totalUsers; }
-        public void setTotalUsers(long totalUsers) { this.totalUsers = totalUsers; }
-        public long getTotalAdmins() { return totalAdmins; }
-        public void setTotalAdmins(long totalAdmins) { this.totalAdmins = totalAdmins; }
-        public long getUsersWithAvatar() { return usersWithAvatar; }
-        public void setUsersWithAvatar(long usersWithAvatar) { this.usersWithAvatar = usersWithAvatar; }
-        public long getUsersWithHighScore() { return usersWithHighScore; }
-        public void setUsersWithHighScore(long usersWithHighScore) { this.usersWithHighScore = usersWithHighScore; }
+    /**
+     * 将空白字符串规范化为 null。
+     *
+     * @param value 原始字符串
+     * @return 规范化字符串
+     */
+    private String normalizeOptional(String value) {
+        return StringUtils.hasText(value) ? value.trim() : null;
     }
 }
