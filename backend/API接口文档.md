@@ -9,12 +9,13 @@
 | 数据格式 | `application/json; charset=utf-8` |
 | 日期时间 | ISO 8601，例如 `2026-11-22T20:30:00` |
 | 分页页码 | 从 `0` 开始 |
-| 认证方式 | `Authorization: Bearer <token>` |
+| 认证方式 | 登录后由后端设置 HttpOnly HTTP Session Cookie，浏览器自动携带 |
 
-除以下接口外，所有业务接口都需要 Bearer Token：
+除以下接口外，所有业务接口都需要已登录的 HTTP Session：
 
 - `POST /api/v1/auth/register`
 - `POST /api/v1/auth/login`
+- `POST /api/v1/auth/logout`
 - `GET /api/v1/health`
 
 ## 2. 统一响应结构
@@ -305,9 +306,19 @@
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| token | string | Bearer 令牌 |
-| expiresAt | datetime | 令牌过期时间 |
-| user | UserResponse | 当前用户信息 |
+| user | UserResponse | 当前登录用户信息 |
+
+登录成功后，后端写入 HttpOnly Session Cookie。前端不需要读取或手动发送 Cookie。
+
+### POST `/api/v1/auth/logout`
+
+功能：注销后端当前 Session 并删除登录状态。
+
+认证：不需要；没有有效 Session 时同样可以调用。
+
+输入：无。
+
+返回：无 `data`，`message` 为“已退出登录”。
 
 ## 6.3 用户
 
@@ -498,6 +509,16 @@
 查询参数：`page`、`size`。
 
 返回：`PageResponse<AcceptanceResponse>`。
+
+### GET `/api/v1/acceptances/{acceptanceId}`
+
+功能：获取单条接单详情。
+
+权限：该接单对应的需求发布者或接单者。
+
+路径参数：`acceptanceId`。
+
+返回：`AcceptanceResponse`。
 
 ### PATCH `/api/v1/acceptances/{acceptanceId}/confirm`
 

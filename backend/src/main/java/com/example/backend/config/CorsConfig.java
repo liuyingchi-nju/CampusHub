@@ -13,7 +13,7 @@ public class CorsConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns("*")  // 允许所有来源（生产环境建议指定具体域名）
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH")  // 允许的方法
                 .allowedHeaders("*")  // 允许的请求头
-                .allowCredentials(false)  // 允许携带凭证（cookies）
+                .allowCredentials(true)  // 允许浏览器携带 Session Cookie
                 .maxAge(3600);  // 预检请求缓存时间（秒）
     }
 }

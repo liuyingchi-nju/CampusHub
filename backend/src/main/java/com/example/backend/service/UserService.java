@@ -26,22 +26,18 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
-    private final TokenService tokenService;
 
     /**
      * 创建用户服务。
      *
      * @param userRepository 用户仓库
      * @param passwordEncoder 密码编码器
-     * @param tokenService 令牌服务
      */
     public UserService(
             UserRepository userRepository,
-            PasswordEncoder passwordEncoder,
-            TokenService tokenService) {
+            PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
-        this.tokenService = tokenService;
     }
 
     /**
@@ -71,10 +67,10 @@ public class UserService {
     }
 
     /**
-     * 校验手机号和密码并签发访问令牌。
+     * 校验手机号和密码。
      *
      * @param request 登录请求
-     * @return 登录结果和用户信息
+     * @return 登录用户信息
      */
     @Transactional(readOnly = true)
     public LoginResponse login(LoginRequest request) {
@@ -86,8 +82,7 @@ public class UserService {
         if (!passwordEncoder.matches(request.password(), user.getPassword())) {
             throw new BusinessException(HttpStatus.UNAUTHORIZED, "手机号或密码错误");
         }
-        TokenService.IssuedToken issuedToken = tokenService.issue(user.getId());
-        return new LoginResponse(issuedToken.token(), issuedToken.expiresAt(), UserResponse.from(user));
+        return new LoginResponse(UserResponse.from(user));
     }
 
     /**

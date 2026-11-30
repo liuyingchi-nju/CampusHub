@@ -239,6 +239,25 @@ public class AcceptanceService {
     }
 
     /**
+     * 获取接单双方有权查看的接单详情。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param acceptanceId 接单 ID
+     * @return 接单详情
+     */
+    @Transactional(readOnly = true)
+    public AcceptanceResponse getForParticipant(Long currentUserId, Long acceptanceId) {
+        Acceptance acceptance = acceptanceRepository.findById(acceptanceId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "接单记录不存在"));
+        boolean publisher = acceptance.getDemand().getPublisher().getId().equals(currentUserId);
+        boolean acceptor = acceptance.getAcceptor().getId().equals(currentUserId);
+        if (!publisher && !acceptor) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "无权查看此接单记录");
+        }
+        return AcceptanceResponse.from(acceptance);
+    }
+
+    /**
      * 将所有超过需求接取截止时间的待确认接单标记为过期并释放名额。
      */
     @Transactional

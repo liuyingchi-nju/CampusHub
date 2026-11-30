@@ -81,6 +81,20 @@ public class AcceptanceController {
     }
 
     /**
+     * 获取接单双方有权查看的接单详情。
+     *
+     * @param currentUserId 当前用户 ID
+     * @param acceptanceId 接单 ID
+     * @return 接单详情
+     */
+    @GetMapping("/{acceptanceId}")
+    public ApiResponse<AcceptanceResponse> get(
+            @CurrentUser Long currentUserId,
+            @PathVariable Long acceptanceId) {
+        return ApiResponse.success(acceptanceService.getForParticipant(currentUserId, acceptanceId));
+    }
+
+    /**
      * 需求方确认待确认接单。
      *
      * @param currentUserId 当前用户 ID

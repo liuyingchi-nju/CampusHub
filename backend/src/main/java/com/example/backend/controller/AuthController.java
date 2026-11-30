@@ -12,12 +12,15 @@ import com.example.backend.dto.auth.LoginRequest;
 import com.example.backend.dto.auth.LoginResponse;
 import com.example.backend.dto.auth.RegisterRequest;
 import com.example.backend.dto.user.UserResponse;
+import com.example.backend.config.AuthInterceptor;
 import com.example.backend.service.UserService;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 
 /**
- * 注册和登录接口。
+ * 注册、登录和注销接口。
  */
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -49,11 +52,34 @@ public class AuthController {
     /**
      * 使用手机号和密码登录。
      *
-     * @param request 登录参数
-     * @return 令牌、过期时间和用户信息
+     * @param loginRequest 登录参数
+     * @param request HTTP 请求
+     * @param session 当前会话
+     * @return 当前登录用户信息
      */
     @PostMapping("/login")
-    public ApiResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
-        return ApiResponse.success(userService.login(request));
+    public ApiResponse<LoginResponse> login(
+            @Valid @RequestBody LoginRequest loginRequest,
+            HttpServletRequest request,
+            HttpSession session) {
+        LoginResponse response = userService.login(loginRequest);
+        request.changeSessionId();
+        session.setAttribute(AuthInterceptor.CURRENT_USER_ATTRIBUTE, response.user().id());
+        return ApiResponse.success("登录成功", response);
+    }
+
+    /**
+     * 注销当前服务端会话。
+     *
+     * @param request HTTP 请求
+     * @return 注销结果
+     */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            session.invalidate();
+        }
+        return ApiResponse.success("已退出登录", null);
     }
 }
