@@ -1,21 +1,45 @@
-<!--
-页面：创建需求页
-路由：/create/demand
-定位：创建需求草稿或直接发布需求。
+<script setup>
+import { ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { demandApi } from '../api'
+import { useAuthStore } from '../stores/auth'
+import DemandWorkspace from './DemandWorkspace.vue'
+import DemandForm from './DemandForm.vue'
 
-需要展示/交互：
-1. 必填：标题、正文、学校 ID、分类、需求人数。
-2. 可选：图片、需求进行时间、地点、接取截止时间。
-3. 提供“保存草稿”和“立即发布”两种提交方式，分别对应
-   publishImmediately=false/true。
-4. 截止时间存在时必须晚于当前时间；需求人数至少为 1。
-5. 图片先通过上传接口获得地址，再随需求内容提交。
-6. 创建成功后进入需求详情或“我的需求”页。
+const router = useRouter()
+const auth = useAuthStore()
+const busy = ref(false)
+const dirty = ref(false)
+const error = ref('')
+onBeforeRouteLeave(() => !dirty.value || window.confirm('要离开吗？尚未保存的填写内容将丢失。'))
 
-可能依赖接口：
-POST /api/v1/files/upload
-POST /api/v1/demands
--->
+async function save(payload, intent) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const demand = await demandApi.create({ ...payload, publishImmediately: intent === 'publish' })
+    dirty.value = false
+    await router.push({
+      name: 'demandDetail', params: { id: demand.id },
+      state: { demandNotice: intent === 'publish' ? '需求已发布。' : '草稿已保存，仅你可见。' },
+    })
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
 <template>
-  <div />
+  <DemandWorkspace>
+    <RouterLink class="dw-crumb" :to="{ name: 'myDemands' }">← 我的需求</RouterLink>
+    <div class="dw-hero"><h1>发布需求</h1><p>写清你需要的帮助，方便同学判断是否可以接单。</p></div>
+    <div class="dw-stack">
+      <p v-if="error" role="alert" class="dw-notice dw-error">{{ error }}</p>
+      <DemandForm mode="create" :initial="{ schoolId: auth.user?.schoolId }" :busy="busy"
+        @dirty="dirty = true" @save="save" />
+    </div>
+  </DemandWorkspace>
 </template>
