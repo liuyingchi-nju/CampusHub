@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+  <title>CampusHub</title>
+  <circle cx="120" cy="120" r="88" fill="none" stroke="#2E6FE0" stroke-width="12" stroke-linecap="round" stroke-dasharray="450 103" transform="rotate(33.5 120 120)"/>
+  <ellipse cx="88" cy="80" rx="11" ry="10" fill="#2E6FE0"/>
+  <path d="M 77 92 C 76 112, 78 140, 79 164 L 91 164 C 92 140, 94 112, 93 92 Z" fill="#2E6FE0"/>
+  <ellipse cx="152" cy="80" rx="11" ry="10" fill="#2E6FE0"/>
+  <path d="M 147 92 C 146 112, 147 140, 148 164 L 160 164 C 161 140, 163 112, 162 92 Z" fill="#2E6FE0"/>
+  <path d="M 82 104 C 98 124, 142 126, 158 104 C 142 142, 98 140, 82 104 Z" fill="#FFD23F"/>
+</svg>

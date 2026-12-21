@@ -35,6 +35,7 @@ public class DemandService {
     private final AcceptanceRepository acceptanceRepository;
     private final UserService userService;
     private final ConversationService conversationService;
+    private final ZhipuImageService zhipuImageService;
 
     /**
      * 创建需求服务。
@@ -43,16 +44,19 @@ public class DemandService {
      * @param acceptanceRepository 接单仓库
      * @param userService 用户服务
      * @param conversationService 会话服务
+     * @param zhipuImageService AI 图片生成服务
      */
     public DemandService(
             DemandRepository demandRepository,
             AcceptanceRepository acceptanceRepository,
             UserService userService,
-            ConversationService conversationService) {
+            ConversationService conversationService,
+            ZhipuImageService zhipuImageService) {
         this.demandRepository = demandRepository;
         this.acceptanceRepository = acceptanceRepository;
         this.userService = userService;
         this.conversationService = conversationService;
+        this.zhipuImageService = zhipuImageService;
     }
 
     /**
@@ -65,21 +69,24 @@ public class DemandService {
     @Transactional
     public DemandResponse create(Long publisherId, DemandRequest request) {
         User publisher = userService.requireActiveUser(publisherId);
-        validateDeadline(request.deadline());
+        boolean publishImmediately = request.publishImmediately() == null || request.publishImmediately();
+        if (publishImmediately) {
+            validateForPublish(request);
+        }
 
         Demand demand = new Demand();
         demand.setPublisher(publisher);
-        boolean publishImmediately = request.publishImmediately() == null || request.publishImmediately();
         demand.setStatus(publishImmediately
                 ? DemandStatus.OPEN.code()
                 : DemandStatus.DRAFT.code());
-        applyRequest(demand, request);
-        demand.setAcceptedPerson(0);
-        Demand saved = demandRepository.save(demand);
-        if (publishImmediately) {
-            conversationService.createGroupForDemand(saved);
+        List<String> pictureUrls = new ArrayList<>(
+                request.picturesUrl() == null ? List.of() : request.picturesUrl());
+        if (publishImmediately && Boolean.TRUE.equals(request.generatePicture())) {
+            pictureUrls.add(zhipuImageService.generate(request));
         }
-        return DemandResponse.from(saved);
+        applyRequest(demand, request, pictureUrls);
+        demand.setAcceptedPerson(0);
+        return DemandResponse.from(demandRepository.save(demand));
     }
 
     /**
@@ -164,7 +171,9 @@ public class DemandService {
                 || demand.getAcceptedPerson() > 0) {
             throw new BusinessException(HttpStatus.CONFLICT, "需求已进入接单流程，不能修改");
         }
-        validateDeadline(request.deadline());
+        if (demand.getStatus() != DemandStatus.DRAFT.code()) {
+            validateForPublish(request);
+        }
         applyRequest(demand, request);
         return DemandResponse.from(demandRepository.save(demand));
     }
@@ -201,12 +210,9 @@ public class DemandService {
         if (demand.getStatus() != DemandStatus.DRAFT.code()) {
             throw new BusinessException(HttpStatus.CONFLICT, "只有草稿需求可以发布");
         }
-        if (demand.getDeadline() != null && !demand.getDeadline().isAfter(LocalDateTime.now())) {
-            throw new BusinessException(HttpStatus.BAD_REQUEST, "请先更新已过期的接取截止时间");
-        }
+        validateForPublish(demand);
         demand.setStatus(DemandStatus.OPEN.code());
         Demand saved = demandRepository.save(demand);
-        conversationService.createGroupForDemand(saved);
         return DemandResponse.from(saved);
     }
 
@@ -281,7 +287,7 @@ public class DemandService {
      */
     @Transactional
     public void refreshAfterAcceptanceAdded(Demand demand) {
-        if (demand.getAcceptedPerson() >= demand.getNeedPerson()) {
+        if (demand.getAcceptedPerson() > 0) {
             demand.setStatus(DemandStatus.IN_PROGRESS.code());
         } else if (!isDeadlinePassed(demand)) {
             demand.setStatus(DemandStatus.OPEN.code());
@@ -305,9 +311,6 @@ public class DemandService {
             demand.setStatus(isDeadlinePassed(demand)
                     ? DemandStatus.EXPIRED.code()
                     : DemandStatus.OPEN.code());
-        } else if (!isDeadlinePassed(demand)
-                && demand.getAcceptedPerson() < demand.getNeedPerson()) {
-            demand.setStatus(DemandStatus.OPEN.code());
         } else {
             demand.setStatus(DemandStatus.IN_PROGRESS.code());
         }
@@ -349,15 +352,29 @@ public class DemandService {
      * @param request 请求内容
      */
     private void applyRequest(Demand demand, DemandRequest request) {
-        demand.setTitle(request.title().trim());
-        demand.setContent(request.content().trim());
-        demand.setPicturesUrl(request.picturesUrl() == null ? List.of() : List.copyOf(request.picturesUrl()));
+        applyRequest(
+                demand,
+                request,
+                request.picturesUrl() == null ? List.of() : request.picturesUrl());
+    }
+
+    /**
+     * 将请求字段和最终图片列表写入需求实体。
+     *
+     * @param demand 需求实体
+     * @param request 请求内容
+     * @param picturesUrl 最终图片地址列表
+     */
+    private void applyRequest(Demand demand, DemandRequest request, List<String> picturesUrl) {
+        demand.setTitle(request.title() == null ? "" : request.title().trim());
+        demand.setContent(request.content() == null ? "" : request.content().trim());
+        demand.setPicturesUrl(List.copyOf(picturesUrl));
         demand.setScheduledTime(request.scheduledTime());
-        demand.setSchoolId(request.schoolId());
-        demand.setCategory(request.category().trim());
+        demand.setSchoolId(request.schoolId() == null ? 0L : request.schoolId());
+        demand.setCategory(request.category() == null ? "" : request.category().trim());
         demand.setLocation(request.location() == null ? null : request.location().trim());
         demand.setDeadline(request.deadline());
-        demand.setNeedPerson(request.needPerson());
+        demand.setNeedPerson(request.needPerson() == null ? 1 : request.needPerson());
     }
 
     /**
@@ -380,6 +397,62 @@ public class DemandService {
     private void validateDeadline(LocalDateTime deadline) {
         if (deadline != null && !deadline.isAfter(LocalDateTime.now())) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "接取截止时间必须晚于当前时间");
+        }
+    }
+
+    /**
+     * 校验请求是否具备立即发布所需的完整信息。
+     *
+     * @param request 请求内容
+     */
+    private void validateForPublish(DemandRequest request) {
+        if (!StringUtils.hasText(request.title())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请填写请求标题");
+        }
+        if (request.title().trim().length() > 120) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请求标题不能超过 120 个字符");
+        }
+        if (!StringUtils.hasText(request.content())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请填写请求说明");
+        }
+        if (!StringUtils.hasText(request.category())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请选择请求类型");
+        }
+        if (request.category().trim().length() > 32) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请求类型不能超过 32 个字符");
+        }
+        if (request.schoolId() == null) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请选择校区");
+        }
+        if (request.needPerson() == null || request.needPerson() < 1) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请输入有效的需要人数");
+        }
+        validateDeadline(request.deadline());
+    }
+
+    /**
+     * 校验草稿是否具备发布所需的完整信息。
+     *
+     * @param demand 草稿实体
+     */
+    private void validateForPublish(Demand demand) {
+        if (!StringUtils.hasText(demand.getTitle())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请填写请求标题");
+        }
+        if (!StringUtils.hasText(demand.getContent())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请填写请求说明");
+        }
+        if (!StringUtils.hasText(demand.getCategory())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请选择请求类型");
+        }
+        if (demand.getSchoolId() == null || demand.getSchoolId() <= 0) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请选择校区");
+        }
+        if (demand.getNeedPerson() == null || demand.getNeedPerson() < 1) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请输入有效的需要人数");
+        }
+        if (demand.getDeadline() != null && !demand.getDeadline().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请先更新已过期的接取截止时间");
         }
     }
 

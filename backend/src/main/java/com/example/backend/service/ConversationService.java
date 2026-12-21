@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -64,15 +65,22 @@ public class ConversationService {
     }
 
     /**
-     * 为需求创建唯一的群聊并加入发布者。
+     * 在已有同学参加后，为多人需求创建或重新激活唯一的群聊。
      *
      * @param demand 需求实体
      * @return 需求群聊
      */
-    @Transactional
-    public Conversation createGroupForDemand(Demand demand) {
+    private Conversation createGroupForDemand(Demand demand) {
         String key = Conversation.groupKey(demand.getId());
         return conversationRepository.findByConversationKey(key)
+                .map(existing -> {
+                    if (existing.getStatus() != ConversationStatus.ACTIVE.code()) {
+                        existing.setStatus(ConversationStatus.ACTIVE.code());
+                        existing = conversationRepository.save(existing);
+                    }
+                    addMemberInternal(existing, demand.getPublisher(), MemberRole.PUBLISHER);
+                    return existing;
+                })
                 .orElseGet(() -> {
                     Conversation conversation = new Conversation();
                     conversation.setType(ConversationType.GROUP.code());
@@ -85,7 +93,7 @@ public class ConversationService {
     }
 
     /**
-     * 获取当前用户有权访问的需求群聊；发布者首次访问时自动创建。
+     * 获取当前用户有权访问的需求群聊。
      *
      * @param currentUserId 当前用户 ID
      * @param demandId 需求 ID
@@ -93,9 +101,16 @@ public class ConversationService {
      */
     @Transactional
     public ConversationResponse getGroupForUser(Long currentUserId, Long demandId) {
-        requireDemand(demandId);
+        Demand demand = requireDemand(demandId);
+        if (demand.getNeedPerson() != null && demand.getNeedPerson() <= 1) {
+            throw new BusinessException(HttpStatus.CONFLICT, "这个请求只需要一位同学，请直接发起对话");
+        }
         Conversation conversation = conversationRepository.findByConversationKey(Conversation.groupKey(demandId))
                 .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "需求群聊不存在"));
+        if (conversation.getStatus() == ConversationStatus.ACTIVE.code()
+                && !hasActiveAcceptor(conversation.getId())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "还没有同学参加互助，暂时不能进入群聊");
+        }
         ConversationMember member = requireActiveMember(conversation.getId(), currentUserId);
         return toResponse(conversation, member);
     }
@@ -117,6 +132,9 @@ public class ConversationService {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "不能与自己创建私聊");
         }
         Demand demand = requireDemand(demandId);
+        if (demand.getNeedPerson() == null || demand.getNeedPerson() > 1) {
+            throw new BusinessException(HttpStatus.CONFLICT, "多人请求只能使用群聊沟通");
+        }
         User currentUser = userService.requireActiveUser(currentUserId);
         User otherUser = userService.requireActiveUser(otherUserId);
         Long lowId = Math.min(currentUserId, otherUserId);
@@ -149,11 +167,15 @@ public class ConversationService {
     @Transactional(readOnly = true)
     public Page<ConversationResponse> listForUser(Long currentUserId, Pageable pageable) {
         userService.requireActiveUser(currentUserId);
-        return memberRepository.findUserConversations(
+        Page<ConversationMember> page = memberRepository.findUserConversations(
                 currentUserId,
                 MemberStatus.ACTIVE.code(),
-                pageable)
-                .map(member -> toResponse(member.getConversation(), member));
+                pageable);
+        List<ConversationResponse> content = page.getContent().stream()
+                .filter(member -> shouldExposeConversation(member.getConversation()))
+                .map(member -> toResponse(member.getConversation(), member))
+                .toList();
+        return new PageImpl<>(content, pageable, page.getTotalElements());
     }
 
     /**
@@ -166,6 +188,11 @@ public class ConversationService {
     @Transactional(readOnly = true)
     public ConversationResponse getForUser(Long currentUserId, Long conversationId) {
         Conversation conversation = requireConversation(conversationId);
+        if (conversation.getType() == ConversationType.PRIVATE.code()
+                && (conversation.getDemand().getNeedPerson() == null
+                        || conversation.getDemand().getNeedPerson() > 1)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "多人请求只能使用群聊沟通");
+        }
         ConversationMember member = requireActiveMember(conversationId, currentUserId);
         return toResponse(conversation, member);
     }
@@ -209,15 +236,21 @@ public class ConversationService {
     }
 
     /**
-     * 确认接单者加入需求群聊。
+     * 同学参加互助后按所需人数创建对应对话：
+     * 只需 1 人时创建一对一对话，需要多人时创建群聊。
      *
      * @param demand 需求实体
-     * @param acceptor 接单者
+     * @param acceptor 参加互助的同学
+     * @return 对应的对话
      */
     @Transactional
-    public void addAcceptorToGroup(Demand demand, User acceptor) {
+    public Conversation ensureForAcceptance(Demand demand, User acceptor) {
+        if (demand.getNeedPerson() != null && demand.getNeedPerson() <= 1) {
+            return ensurePrivateForAcceptance(demand, acceptor);
+        }
         Conversation group = createGroupForDemand(demand);
         addMemberInternal(group, acceptor, MemberRole.ACCEPTOR);
+        return group;
     }
 
     /**
@@ -237,6 +270,32 @@ public class ConversationService {
                     member.setUnreadCount(0);
                     memberRepository.save(member);
                 });
+    }
+
+    /**
+     * 单个互助关系取消或过期后关闭对应对话。
+     * 多人互助中只移出该同学；若已无人参加，则同时结束整个请求下的对话。
+     *
+     * @param demand 需求实体
+     * @param acceptor 退出互助的同学
+     */
+    @Transactional
+    public void handleAcceptanceClosed(Demand demand, User acceptor) {
+        Long demandId = demand.getId();
+        leaveGroup(demandId, acceptor.getId());
+        conversationRepository.findAllByDemand_Id(demandId).stream()
+                .filter(conversation -> conversation.getType() == ConversationType.PRIVATE.code())
+                .filter(conversation -> conversation.getStatus() == ConversationStatus.ACTIVE.code())
+                .filter(conversation -> isPrivateParticipant(conversation, acceptor.getId()))
+                .forEach(conversation -> {
+                    conversation.setStatus(ConversationStatus.COMPLETED.code());
+                    conversationRepository.save(conversation);
+                });
+        if ((demand.getAcceptedPerson() == null || demand.getAcceptedPerson() <= 0)
+                && demand.getStatus() != DemandStatus.COMPLETED.code()
+                && demand.getStatus() != DemandStatus.CANCELLED.code()) {
+            completeDemandConversations(demandId);
+        }
     }
 
     /**
@@ -341,6 +400,37 @@ public class ConversationService {
     }
 
     /**
+     * 为单人请求创建或重新激活发起人与参加同学之间的直接对话。
+     */
+    private Conversation ensurePrivateForAcceptance(Demand demand, User acceptor) {
+        User publisher = demand.getPublisher();
+        Long lowId = Math.min(publisher.getId(), acceptor.getId());
+        Long highId = Math.max(publisher.getId(), acceptor.getId());
+        String key = Conversation.privateKey(demand.getId(), lowId, highId);
+        Conversation existing = conversationRepository.findByConversationKey(key).orElse(null);
+        if (existing == null) {
+            return createPrivateConversation(demand, publisher, acceptor, lowId, highId, key);
+        }
+        if (existing.getStatus() != ConversationStatus.ACTIVE.code()) {
+            existing.setStatus(ConversationStatus.ACTIVE.code());
+            existing = conversationRepository.save(existing);
+        }
+        addMemberInternal(existing, publisher, MemberRole.PUBLISHER);
+        addMemberInternal(existing, acceptor, MemberRole.ACCEPTOR);
+        return existing;
+    }
+
+    /**
+     * 判断用户是否为直接对话的参与方。
+     */
+    private boolean isPrivateParticipant(Conversation conversation, Long userId) {
+        return conversation.getPrivateUserLow() != null
+                && conversation.getPrivateUserHigh() != null
+                && (conversation.getPrivateUserLow().getId().equals(userId)
+                        || conversation.getPrivateUserHigh().getId().equals(userId));
+    }
+
+    /**
      * 创建私聊及固定两名成员。
      *
      * @param demand 需求
@@ -402,6 +492,34 @@ public class ConversationService {
                 || acceptance.getStatus() == AcceptanceStatus.EXPIRED.code()) {
             throw new BusinessException(HttpStatus.CONFLICT, "该接单关系已经结束");
         }
+    }
+
+    /**
+     * 判断多人请求的群聊中是否存在有效参加者。
+     */
+    private boolean hasActiveAcceptor(Long conversationId) {
+        return memberRepository.findAllByConversation_IdAndStatus(
+                        conversationId,
+                        MemberStatus.ACTIVE.code())
+                .stream()
+                .anyMatch(member -> member.getRole() == MemberRole.ACCEPTOR.code());
+    }
+
+    /**
+     * 隐藏历史遗留的无效群聊：单人请求不显示群聊，无人参加的进行中群聊不显示。
+     */
+    private boolean shouldExposeConversation(Conversation conversation) {
+        Demand demand = conversation.getDemand();
+        if (conversation.getType() == ConversationType.PRIVATE.code()) {
+            return demand.getNeedPerson() != null && demand.getNeedPerson() <= 1;
+        }
+        if (demand.getNeedPerson() != null && demand.getNeedPerson() <= 1) {
+            return false;
+        }
+        if (conversation.getStatus() == ConversationStatus.ACTIVE.code()) {
+            return hasActiveAcceptor(conversation.getId());
+        }
+        return true;
     }
 
     /**

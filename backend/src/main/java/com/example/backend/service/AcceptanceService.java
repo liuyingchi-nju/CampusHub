@@ -49,11 +49,11 @@ public class AcceptanceService {
     }
 
     /**
-     * 创建待确认接单并原子占用需求名额。
+     * 参加互助并直接进入进行中状态，同时原子占用需求名额。
      *
-     * @param currentUserId 当前接单用户 ID
+     * @param currentUserId 当前参加互助的用户 ID
      * @param demandId 需求 ID
-     * @return 新接单记录
+     * @return 新互助记录
      */
     @Transactional
     public AcceptanceResponse accept(Long currentUserId, Long demandId) {
@@ -62,8 +62,9 @@ public class AcceptanceService {
         if (demand.getPublisher().getId().equals(currentUserId)) {
             throw new BusinessException(HttpStatus.CONFLICT, "不能接取自己发布的需求");
         }
-        if (demand.getStatus() != DemandStatus.OPEN.code()) {
-            throw new BusinessException(HttpStatus.CONFLICT, "需求当前不可接单");
+        if (demand.getStatus() != DemandStatus.OPEN.code()
+                && demand.getStatus() != DemandStatus.IN_PROGRESS.code()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "这个请求当前不能继续参加");
         }
         if (isDeadlinePassed(demand)) {
             throw new BusinessException(HttpStatus.CONFLICT, "需求已超过接取截止时间");
@@ -78,12 +79,15 @@ public class AcceptanceService {
         Acceptance acceptance = new Acceptance();
         acceptance.setDemand(demand);
         acceptance.setAcceptor(acceptor);
-        acceptance.setStatus(AcceptanceStatus.PENDING.code());
-        acceptance.setAcceptedAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        acceptance.setStatus(AcceptanceStatus.IN_PROGRESS.code());
+        acceptance.setAcceptedAt(now);
+        acceptance.setConfirmedAt(now);
         Acceptance saved = acceptanceRepository.saveAndFlush(acceptance);
 
         demand.setAcceptedPerson(demand.getAcceptedPerson() + 1);
         demandService.refreshAfterAcceptanceAdded(demand);
+        conversationService.ensureForAcceptance(demand, acceptor);
         return AcceptanceResponse.from(saved);
     }
 
@@ -110,7 +114,7 @@ public class AcceptanceService {
         acceptance.setStatus(AcceptanceStatus.IN_PROGRESS.code());
         acceptance.setConfirmedAt(LocalDateTime.now());
         Acceptance saved = acceptanceRepository.save(acceptance);
-        conversationService.addAcceptorToGroup(
+        conversationService.ensureForAcceptance(
                 acceptance.getDemand(),
                 acceptance.getAcceptor());
         return AcceptanceResponse.from(saved);
@@ -147,7 +151,7 @@ public class AcceptanceService {
         Demand demand = locked.demand();
         demand.setAcceptedPerson(Math.max(0, demand.getAcceptedPerson() - 1));
         demandService.refreshAfterAcceptanceReleased(demand);
-        conversationService.leaveGroup(demand.getId(), acceptance.getAcceptor().getId());
+        conversationService.handleAcceptanceClosed(demand, acceptance.getAcceptor());
         return AcceptanceResponse.from(saved);
     }
 
@@ -184,9 +188,12 @@ public class AcceptanceService {
                 List.of(
                         AcceptanceStatus.PENDING.code(),
                         AcceptanceStatus.IN_PROGRESS.code()));
-        if (unfinished == 0) {
+        boolean enoughPeople = demand.getAcceptedPerson() >= demand.getNeedPerson();
+        if (enoughPeople && unfinished == 0) {
             demandService.markCompleted(demand);
             conversationService.completeDemandConversations(demand.getId());
+        } else if (demand.getAcceptedPerson() > 0) {
+            demandService.refreshAfterAcceptanceAdded(demand);
         }
         return AcceptanceResponse.from(saved);
     }
@@ -277,6 +284,7 @@ public class AcceptanceService {
                     acceptanceRepository.save(acceptance);
                     demand.setAcceptedPerson(Math.max(0, demand.getAcceptedPerson() - 1));
                     demandService.refreshAfterAcceptanceReleased(demand);
+                    conversationService.handleAcceptanceClosed(demand, acceptance.getAcceptor());
                 });
     }
 

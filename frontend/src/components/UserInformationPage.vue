@@ -24,7 +24,8 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { commentApi, demandApi, STATUS, userApi } from '../api'
 import { useAuthStore } from '../stores/auth'
-import './account-pages.css'
+import { campusLabel } from '../utils/campus'
+import AppFrame from './AppFrame.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -60,14 +61,14 @@ async function loadComments(nextPage = 0) {
     page.value = result.page || 0
     totalPages.value = result.totalPages || 0
   } catch (cause) {
-    commentsError.value = cause.message || '评价加载失败'
+    commentsError.value = cause.message || '暂时无法加载评价'
   } finally {
     commentsLoading.value = false
   }
 }
 
 async function load(id) {
-  if (!/^\d+$/.test(id)) { error.value = '用户地址无效'; loading.value = false; return }
+  if (!/^\d+$/.test(id)) { error.value = '没有找到这位同学'; loading.value = false; return }
   if (auth.isCurrentUser(id)) { await router.replace({ name: 'userProfile' }); return }
   loading.value = true
   error.value = ''
@@ -77,7 +78,7 @@ async function load(id) {
   try {
     user.value = await userApi.get(id)
   } catch (cause) {
-    error.value = cause.message || '用户资料加载失败'
+    error.value = cause.message || '暂时无法加载用户资料'
     loading.value = false
     return
   }
@@ -86,7 +87,7 @@ async function load(id) {
     loadComments(0),
     demandApi.list({ publisherId: id, status: STATUS.demand.OPEN, page: 0, size: 5 }).then((result) => {
       demands.value = result.content || []
-    }).catch((cause) => { demandsError.value = cause.message || '公开需求加载失败' }),
+    }).catch((cause) => { demandsError.value = cause.message || '暂时无法加载公开请求' }),
   ])
 }
 
@@ -94,33 +95,94 @@ watch(userId, load, { immediate: true })
 </script>
 
 <template>
-  <main class="account-page">
-    <div class="account-shell">
-      <header class="account-topbar"><router-link class="account-brand" to="/">CampusHub <span>校园互助</span></router-link><nav><router-link to="/">需求广场</router-link><router-link to="/my/profile">我的主页</router-link></nav></header>
-      <p v-if="loading" class="account-muted">正在加载用户主页…</p>
-      <section v-else-if="!user" class="account-card account-section"><p class="account-alert" role="alert">{{ error || '未找到该用户' }}</p><router-link to="/">返回需求广场</router-link></section>
-      <template v-else>
-        <section class="account-card account-section">
-          <div class="account-profile-head">
-            <img v-if="user.avatarUrl" class="account-avatar" :src="user.avatarUrl" alt="用户头像">
-            <div v-else class="account-avatar" aria-hidden="true">{{ user.name?.charAt(0) || '用' }}</div>
-            <div><h1>{{ user.name }}</h1><p class="account-muted">学校 ID {{ user.schoolId ?? '未填写' }} · {{ dateText(user.createdAt) }} 加入</p></div>
-          </div>
-          <div class="account-stats"><div class="account-stat"><strong>{{ user.creditScore ?? '—' }}</strong><span>信用分</span></div><div class="account-stat"><strong>{{ user.ratingAvg ?? '—' }}</strong><span>平均评分 · 每日更新</span></div><div class="account-stat"><strong>{{ user.id }}</strong><span>用户编号</span></div></div>
-        </section>
-        <section class="account-card account-section">
+  <AppFrame>
+    <div class="user-page-heading"><span class="page-kicker">个人主页</span><h1 class="app-page-title">用户主页</h1></div>
+    <div v-if="loading" class="user-loading"><t-loading text="正在加载用户主页…" /></div>
+    <t-card v-else-if="!user" :bordered="false"><t-empty :description="error || '未找到该用户'"><template #action><t-button @click="router.back()">返回上一页</t-button></template></t-empty></t-card>
+    <template v-else>
+      <t-card class="user-card" :bordered="false">
+        <div class="user-profile">
+          <t-avatar size="78px" :image="user.avatarUrl || undefined">{{ user.name?.charAt(0) || '用' }}</t-avatar>
+          <div><h2>{{ user.name }}</h2><p>{{ campusLabel(user.schoolId) }} · {{ dateText(user.createdAt) }} 加入</p></div>
+        </div>
+        <div class="user-stats">
+          <div><span>信用积分</span><strong>{{ user.creditScore ?? '—' }}</strong></div>
+          <div><span>平均评分</span><strong>{{ user.ratingAvg ?? '—' }}</strong><small>每日更新</small></div>
+          <div><span>加入时间</span><strong class="student-id">{{ dateText(user.createdAt) }}</strong></div>
+        </div>
+      </t-card>
+
+      <div class="user-layout">
+        <t-card class="user-section" :bordered="false">
           <h2>近期评价</h2>
-          <p v-if="commentsError" class="account-alert" role="alert">{{ commentsError }}</p>
-          <p v-if="commentsLoading" class="account-muted">正在加载评价…</p>
-          <p v-else-if="!comments.length && !commentsError" class="account-empty">暂无评价</p>
+          <t-alert v-if="commentsError" theme="error" :message="commentsError" />
+          <div v-if="commentsLoading" class="section-loading"><t-loading size="small" text="正在加载评价…" /></div>
+          <t-empty v-else-if="!comments.length && !commentsError" description="暂无评价" />
           <template v-else-if="comments.length">
-            <div class="account-score-summary"><p class="account-muted">本页评价评分分布</p><div v-for="row in pageScoreCounts" :key="row.score" class="account-score-row"><span>{{ row.score }} 星</span><div class="account-score-track"><div :style="{ width: `${row.count / comments.length * 100}%` }" /></div><span>{{ row.count }}</span></div></div>
-            <ul class="account-list"><li v-for="comment in comments" :key="comment.id"><strong>{{ comment.score }} / 5 分</strong> <span class="account-muted">· {{ dateText(comment.createdAt) }}</span><p>{{ comment.content || '未填写评价内容' }}</p></li></ul>
+            <div class="score-summary">
+              <div v-for="row in pageScoreCounts" :key="row.score" class="score-row"><span>{{ row.score }} 星</span><t-progress :percentage="comments.length ? Math.round(row.count / comments.length * 100) : 0" :show-label="false" size="small" /><b>{{ row.count }}</b></div>
+            </div>
+            <div class="comment-list">
+              <div v-for="comment in comments" :key="comment.id" class="comment-item">
+                <div><t-rate :value="comment.score" readonly size="small" /><span>{{ dateText(comment.createdAt) }}</span></div>
+                <p>{{ comment.content || '未填写评价内容' }}</p>
+              </div>
+            </div>
           </template>
-          <div v-if="totalPages > 1" class="account-pagination"><button class="account-button account-button-secondary" type="button" :disabled="commentsLoading || page === 0" @click="loadComments(page - 1)">上一页</button><span>{{ page + 1 }} / {{ totalPages }}</span><button class="account-button account-button-secondary" type="button" :disabled="commentsLoading || page >= totalPages - 1" @click="loadComments(page + 1)">下一页</button></div>
-        </section>
-        <section class="account-card account-section"><h2>正在发布的需求</h2><p v-if="demandsError" class="account-alert" role="alert">{{ demandsError }}</p><p v-else-if="!demands.length" class="account-empty">暂无公开需求</p><ul v-else class="account-list"><li v-for="demand in demands" :key="demand.id"><router-link :to="{ name: 'demandDetail', params: { id: demand.id } }">{{ demand.title }}</router-link><p class="account-muted">{{ demand.category || '未分类' }} · {{ dateText(demand.createdAt) }}</p></li></ul></section>
-      </template>
-    </div>
-  </main>
+          <div v-if="totalPages > 0" class="user-pagination"><t-button variant="outline" size="small" :disabled="commentsLoading || page === 0" @click="loadComments(page - 1)">上一页</t-button><span>{{ page + 1 }} / {{ totalPages }}</span><t-button variant="outline" size="small" :disabled="commentsLoading || page >= totalPages - 1" @click="loadComments(page + 1)">下一页</t-button></div>
+        </t-card>
+        <t-card class="user-section" :bordered="false">
+          <h2>正在发布的请求</h2>
+          <t-alert v-if="demandsError" theme="error" :message="demandsError" />
+          <t-empty v-else-if="!demands.length" description="暂无公开请求" />
+          <div v-else class="demand-links">
+            <RouterLink v-for="demand in demands" :key="demand.id" :to="{ name: 'demandDetail', params: { id: demand.id } }">
+              <strong>{{ demand.title }}</strong><span>{{ demand.category || '未填写类型' }} · {{ dateText(demand.createdAt) }}</span>
+            </RouterLink>
+          </div>
+        </t-card>
+      </div>
+    </template>
+  </AppFrame>
 </template>
+
+<style scoped>
+.page-kicker{color:var(--app-primary);font-size:10px;font-weight:700;letter-spacing:.12em}.user-page-heading{margin-bottom:22px}.user-page-heading h1{margin-top:6px}.user-loading{min-height:360px;display:grid;place-items:center}.user-card,.user-section{padding:25px;border:1px solid var(--app-border);border-radius:17px}.user-profile{display:flex;align-items:center;gap:17px}.user-profile h2{font-size:25px}.user-profile p{margin-top:4px;color:var(--app-text-secondary);font-size:13px}.user-stats{margin-top:22px;display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--app-border);border-radius:12px;background:#f8fbff}.user-stats>div{padding:16px 19px;display:grid;gap:3px;border-left:1px solid var(--app-border)}.user-stats>div:first-child{border-left:0}.user-stats span,.user-stats small{color:var(--app-text-secondary);font-size:11px}.user-stats strong{color:#124b9d;font-size:24px}.user-layout{margin-top:18px;display:grid;grid-template-columns:1.2fr .8fr;gap:18px;align-items:start}.user-section h2{margin-bottom:17px;font-size:19px}.section-loading{padding:25px}.score-summary{margin-bottom:18px;padding:14px;border-radius:11px;background:#f7faff}.score-row{margin:5px 0;display:grid;grid-template-columns:38px 1fr 24px;align-items:center;gap:8px;font-size:11px}.score-row b{text-align:right}.comment-list{display:grid}.comment-item{padding:14px 0;border-top:1px solid var(--app-border)}.comment-item:first-child{border-top:0}.comment-item>div{display:flex;align-items:center;justify-content:space-between}.comment-item>div>span{color:var(--app-text-secondary);font-size:11px}.comment-item p{margin-top:8px;color:#4f6074;font-size:13px;line-height:1.75}.user-pagination{margin-top:18px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:12px}.demand-links{display:grid}.demand-links a{padding:13px 0;border-top:1px solid var(--app-border)}.demand-links a:first-child{border-top:0}.demand-links strong{display:block;color:#214469;font-size:13px}.demand-links span{display:block;margin-top:4px;color:var(--app-text-secondary);font-size:11px}@media(max-width:780px){.user-layout{grid-template-columns:1fr}}@media(max-width:560px){.user-stats{grid-template-columns:1fr}.user-stats>div{border-left:0;border-top:1px solid var(--app-border)}.user-stats>div:first-child{border-top:0}.user-card,.user-section{padding:18px}}
+.user-layout {
+  gap: var(--app-section-gap);
+}
+
+.user-card,
+.user-section {
+  padding: var(--app-card-padding);
+  border: 1px solid var(--app-card-border);
+  border-radius: var(--app-card-radius) !important;
+  box-shadow: var(--app-card-shadow);
+}
+
+.user-stats {
+  margin-top: 24px;
+  border: 0;
+  border-top: 1px solid var(--app-border);
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.user-stats > div {
+  padding: 16px 20px;
+}
+
+.user-section h2 {
+  margin-bottom: 20px;
+}
+
+.score-summary {
+  margin-bottom: 20px;
+  padding: 14px 0 18px;
+  border-top: 1px solid var(--app-border);
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: transparent;
+}
+</style>

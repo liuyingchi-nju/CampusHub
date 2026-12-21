@@ -69,6 +69,36 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 将后端返回的提示转换为更符合前端场景的表达。
+ *
+ * @param {string} message 原始提示
+ * @returns {string} 面向用户的提示
+ */
+function friendlyMessage(message) {
+  const text = String(message || '').trim()
+  if (!text) return text
+  if (/^参数 .+ 格式不正确$/.test(text)) return '填写内容格式不正确'
+  return text
+    .replaceAll('服务器内部错误', '服务暂时出了点问题，请稍后重试')
+    .replaceAll('请求体格式不正确', '提交内容格式不正确')
+    .replaceAll('取消接单', '退出互助')
+    .replaceAll('确认接单', '确认参加')
+    .replaceAll('接单截止时间', '报名截止时间')
+    .replaceAll('接单截止', '报名截止')
+    .replaceAll('接单记录', '互助记录')
+    .replaceAll('接单详情', '互助详情')
+    .replaceAll('接单成功', '已参加互助')
+    .replaceAll('接单', '互助')
+    .replaceAll('接取', '参加')
+    .replaceAll('需求发布者', '发起人')
+    .replaceAll('发布者', '发起人')
+    .replaceAll('需求方', '发起人')
+    .replaceAll('需求', '请求')
+    .replaceAll('响应', '参加')
+    .replaceAll('会话', '对话')
+}
+
 const http = axios.create({
   baseURL: API_BASE_URL,
   timeout: 15000,
@@ -116,7 +146,7 @@ http.interceptors.response.use(
 
     if (payload && payload.success === false) {
       return Promise.reject(
-        new ApiError(payload.message || '请求失败', {
+        new ApiError(friendlyMessage(payload.message) || '操作没有成功，请稍后重试', {
           status: response.status,
           code: payload.code,
           details: payload,
@@ -143,20 +173,20 @@ http.interceptors.response.use(
     let message = payload?.message
 
     if (!message && error.code === 'ECONNABORTED') {
-      message = '请求超时，请稍后重试'
+      message = '网络响应超时，请稍后重试'
     }
     if (!message && !error.response) {
-      message = '无法连接服务器，请检查网络或后端服务'
+      message = '暂时无法连接服务，请检查网络后重试'
     }
     if (!message) {
-      message = '请求失败'
+      message = '操作没有成功，请稍后重试'
     }
     if (status === 401) {
       emitUnauthorized()
     }
 
     return Promise.reject(
-      new ApiError(message, {
+      new ApiError(friendlyMessage(message), {
         status,
         code: payload?.code ?? status,
         details: payload,

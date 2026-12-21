@@ -4,8 +4,6 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -21,23 +19,20 @@ import jakarta.validation.constraints.Size;
  * @param deadline 接取截止时间
  * @param needPerson 需求人数
  * @param publishImmediately 是否创建后立即发布，不传时默认为 true
+ * @param generatePicture 是否根据需求内容自动生成一张配图，不传时默认为 false
  */
 public record DemandRequest(
-        @NotBlank(message = "需求标题不能为空")
         @Size(max = 120, message = "需求标题不能超过 120 个字符")
         String title,
 
-        @NotBlank(message = "需求正文不能为空")
         String content,
 
         List<String> picturesUrl,
 
         LocalDateTime scheduledTime,
 
-        @NotNull(message = "学校 ID 不能为空")
         Long schoolId,
 
-        @NotBlank(message = "需求分类不能为空")
         @Size(max = 32, message = "需求分类不能超过 32 个字符")
         String category,
 
@@ -46,9 +41,10 @@ public record DemandRequest(
 
         LocalDateTime deadline,
 
-        @NotNull(message = "需求人数不能为空")
         @Min(value = 1, message = "需求人数至少为 1")
         Integer needPerson,
 
-        Boolean publishImmediately) {
+        Boolean publishImmediately,
+
+        Boolean generatePicture) {
 }
