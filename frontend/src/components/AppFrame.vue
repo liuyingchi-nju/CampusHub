@@ -14,6 +14,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '../stores/auth'
 import { useUnreadStore } from '../stores/unread'
+import BusinessTopBar from './BusinessTopBar.vue'
 import BrandLogo from './BrandLogo.vue'
 
 defineProps({
@@ -49,8 +50,27 @@ const currentKey = computed(() => {
   if (route.name === 'myConversations') return 'conversations'
   return ''
 })
-const headerRouteNames = new Set(['home', 'myDemands', 'myAcceptances', 'myConversations', 'search'])
+const headerRouteNames = new Set(['home', 'myDemands', 'myAcceptances', 'myConversations'])
 const showHeader = computed(() => headerRouteNames.has(String(route.name)))
+const businessRouteNames = new Set([
+  'createDemand',
+  'editDemand',
+  'search',
+  'demandDetail',
+  'acceptanceDetail',
+  'userProfile',
+  'userInformation',
+])
+const showBusinessHeader = computed(() => businessRouteNames.has(String(route.name)))
+const businessNavigation = computed(() => {
+  if (route.name === 'createDemand' || route.name === 'editDemand') {
+    return { backTo: { name: 'myDemands' }, backLabel: '返回我的请求' }
+  }
+  if (route.name === 'acceptanceDetail') {
+    return { backTo: { name: 'myAcceptances' }, backLabel: '返回我的互助' }
+  }
+  return { backTo: { name: 'home' }, backLabel: '返回互助广场' }
+})
 
 watch(() => route.query.keyword, (value) => {
   if (route.name === 'search') keyword.value = typeof value === 'string' ? value : ''
@@ -83,8 +103,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div :class="['app-frame', { 'fixed-viewport': fixedViewport }]">
-    <header v-if="showHeader" class="app-frame-header">
-      <div class="app-frame-header-inner">
+    <header v-if="showHeader || showBusinessHeader" class="app-frame-header">
+      <div v-if="showHeader" class="app-frame-header-inner">
         <RouterLink :to="{ name: 'home' }" class="app-brand" aria-label="CampusHub 首页">
           <BrandLogo :size="42" />
         </RouterLink>
@@ -135,6 +155,7 @@ onBeforeUnmount(() => {
           </t-button>
         </div>
       </div>
+      <BusinessTopBar v-else v-bind="businessNavigation" />
     </header>
 
     <main :class="['app-frame-main', { wide, fixed: fixedViewport }]">

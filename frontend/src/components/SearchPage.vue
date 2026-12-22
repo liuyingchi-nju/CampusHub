@@ -2,12 +2,14 @@
 import {
   AlarmIcon,
   LocationIcon,
+  SearchIcon,
   UsergroupIcon,
 } from 'tdesign-icons-vue-next'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { demandApi, STATUS } from '../api'
+import { useFixedElementHeight } from '../utils/useFixedElementHeight'
 import AppFrame from './AppFrame.vue'
 
 import campusCollaborationUrl from '../assets/campus-collaboration.jpg'
@@ -23,6 +25,8 @@ const router = useRouter()
 const loading = ref(true)
 const error = ref('')
 const pageData = ref(null)
+const bannerRef = ref(null)
+const bannerHeight = useFixedElementHeight(bannerRef, [])
 let controller
 let requestId = 0
 
@@ -38,12 +42,22 @@ const categoryImages = {
 }
 
 const activeKeyword = computed(() => typeof route.query.keyword === 'string' ? route.query.keyword.trim() : '')
+const keyword = ref(activeKeyword.value)
 const resultHeading = computed(() => {
   const count = pageData.value?.totalElements ?? 0
   return activeKeyword.value
     ? `“${activeKeyword.value}”的搜索结果有 ${count} 条`
     : `全部请求的搜索结果有 ${count} 条`
 })
+
+watch(activeKeyword, (value) => {
+  keyword.value = value
+})
+
+function submitSearch() {
+  const value = keyword.value.trim()
+  router.push({ name: 'search', query: value ? { keyword: value } : {} })
+}
 
 function parsePage(value) {
   const number = Number(value)
@@ -132,6 +146,22 @@ onScopeDispose(() => controller?.abort())
 
 <template>
   <AppFrame wide>
+    <div class="search-banner-space" :style="{ height: `${bannerHeight}px` }">
+      <section ref="bannerRef" class="search-banner" aria-label="搜索请求标题">
+        <div class="banner-info">
+          <div class="banner-title-line">
+            <h1>搜索请求</h1>
+          </div>
+          <p>{{ activeKeyword ? `正在查看与“${activeKeyword}”相关的公开请求。` : '查找你关心的校园互助请求。' }}</p>
+        </div>
+        <form class="search-banner-form" role="search" @submit.prevent="submitSearch">
+          <t-input v-model="keyword" size="large" clearable placeholder="搜索请求标题、说明或地点" aria-label="搜索互助请求">
+            <template #prefix-icon><SearchIcon /></template>
+          </t-input>
+          <t-button type="submit" size="large" theme="primary">搜索</t-button>
+        </form>
+      </section>
+    </div>
     <div class="result-title-row">
       <h2>{{ loading ? '正在搜索…' : resultHeading }}</h2>
     </div>
@@ -247,5 +277,93 @@ onScopeDispose(() => controller?.abort())
 
 .skeleton-card :deep(.t-card__body) {
   padding: var(--app-card-padding);
+}
+
+.search-banner-space {
+  width: 100%;
+  height: 0;
+  margin-top: -30px;
+}
+
+.search-banner {
+  position: fixed;
+  top: var(--app-business-header-height);
+  left: 50%;
+  z-index: 90;
+  width: min(calc(100% - 40px), 1160px);
+  min-width: 0;
+  margin: 0;
+  padding: 24px 0 20px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: var(--app-page);
+  box-shadow: none;
+  transform: translateX(-50%);
+}
+
+.banner-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.banner-title-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.search-banner h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #172b45;
+  font-size: clamp(21px, 2.2vw, 29px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-banner p {
+  margin-top: 5px;
+  overflow: hidden;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-banner-form {
+  width: min(100%, 420px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-self: center;
+}
+
+@media (max-width: 800px) {
+  .search-banner-form {
+    width: 100%;
+    align-self: stretch;
+  }
+}
+
+@media (max-width: 760px) {
+  .search-banner-space {
+    margin-top: -20px;
+  }
+
+  .search-banner {
+    width: calc(100% - 28px);
+  }
 }
 </style>

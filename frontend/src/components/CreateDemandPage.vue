@@ -96,7 +96,7 @@ async function save(payload, intent) {
           <div class="banner-title-line">
             <h1>发布请求</h1>
           </div>
-          <p>填写请求信息，发布给同学或先保存为草稿。</p>
+          <p>填写需求信息，发布后其他同学即可查看。</p>
         </div>
       </section>
     </div>
@@ -137,7 +137,7 @@ async function save(payload, intent) {
 
 .create-banner {
   position: fixed;
-  top: 0;
+  top: var(--app-business-header-height);
   left: 50%;
   z-index: 90;
   width: min(calc(100% - 40px), 1160px);
@@ -145,9 +145,10 @@ async function save(payload, intent) {
   margin: 0;
   padding: 24px 0 20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
+  gap: 14px 24px;
   border: 0;
   border-bottom: 1px solid var(--app-border);
   border-radius: 0;

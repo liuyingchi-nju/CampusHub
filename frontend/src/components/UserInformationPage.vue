@@ -25,6 +25,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { commentApi, demandApi, STATUS, userApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { campusLabel } from '../utils/campus'
+import { useFixedElementHeight } from '../utils/useFixedElementHeight'
 import AppFrame from './AppFrame.vue'
 
 const route = useRoute()
@@ -40,6 +41,8 @@ const commentsLoading = ref(false)
 const error = ref('')
 const commentsError = ref('')
 const demandsError = ref('')
+const bannerRef = ref(null)
+const bannerHeight = useFixedElementHeight(bannerRef, [() => user.value?.id])
 const userId = computed(() => String(route.params.id || ''))
 const pageScoreCounts = computed(() => [5, 4, 3, 2, 1].map((score) => ({
   score,
@@ -96,7 +99,16 @@ watch(userId, load, { immediate: true })
 
 <template>
   <AppFrame>
-    <div class="user-page-heading"><span class="page-kicker">个人主页</span><h1 class="app-page-title">用户主页</h1></div>
+    <div class="user-banner-space" :style="{ height: `${bannerHeight}px` }">
+      <section ref="bannerRef" class="user-banner" aria-label="用户主页页头">
+        <div class="banner-info">
+          <div class="banner-title-line">
+            <h1>用户主页</h1>
+          </div>
+          <p>查看同学的公开资料、近期评价和正在发布的请求。</p>
+        </div>
+      </section>
+    </div>
     <div v-if="loading" class="user-loading"><t-loading text="正在加载用户主页…" /></div>
     <t-card v-else-if="!user" :bordered="false"><t-empty :description="error || '未找到该用户'"><template #action><t-button @click="router.back()">返回上一页</t-button></template></t-empty></t-card>
     <template v-else>
@@ -184,5 +196,78 @@ watch(userId, load, { immediate: true })
   border-bottom: 1px solid var(--app-border);
   border-radius: 0;
   background: transparent;
+}
+
+.user-banner-space {
+  width: 100%;
+  height: 0;
+  margin-top: -30px;
+}
+
+.user-banner {
+  position: fixed;
+  top: var(--app-business-header-height);
+  left: 50%;
+  z-index: 90;
+  width: min(calc(100% - 40px), 1160px);
+  min-width: 0;
+  margin: 0;
+  padding: 24px 0 20px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: var(--app-page);
+  box-shadow: none;
+  transform: translateX(-50%);
+}
+
+.banner-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.banner-title-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.user-banner h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #172b45;
+  font-size: clamp(21px, 2.2vw, 29px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-banner p {
+  margin-top: 5px;
+  overflow: hidden;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .user-banner-space {
+    margin-top: -20px;
+  }
+
+  .user-banner {
+    width: calc(100% - 28px);
+  }
 }
 </style>

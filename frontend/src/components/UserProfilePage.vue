@@ -243,7 +243,7 @@ onMounted(load)
 
 .profile-banner {
   position: fixed;
-  top: 0;
+  top: var(--app-business-header-height);
   left: 50%;
   z-index: 90;
   width: min(calc(100% - 40px), 1160px);
@@ -253,7 +253,8 @@ onMounted(load)
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 14px 24px;
   border: 0;
   border-bottom: 1px solid var(--app-border);
   border-radius: 0;

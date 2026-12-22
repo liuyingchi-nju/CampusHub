@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { demandApi } from '../api'
 import { useAuthStore } from '../stores/auth'
+import { useFixedElementHeight } from '../utils/useFixedElementHeight'
 import AppFeedbackDialog from './AppFeedbackDialog.vue'
 import DemandForm from './DemandForm.vue'
 import DemandWorkspace from './DemandWorkspace.vue'
@@ -18,6 +19,8 @@ const dirty = ref(false)
 const error = ref('')
 const notice = ref('')
 const leaveVisible = ref(false)
+const bannerRef = ref(null)
+const bannerHeight = useFixedElementHeight(bannerRef, [() => demand.value?.id])
 let pendingRoute = null
 const editable = computed(() => demand.value && auth.isCurrentUser(demand.value.publisherId) && canEditDemand(demand.value))
 
@@ -89,7 +92,16 @@ async function save(payload, intent) {
 
 <template>
   <DemandWorkspace section="manage">
-    <div class="dw-hero"><h1>编辑请求</h1><p v-if="demand">{{ demand.title }}</p></div>
+    <div class="edit-banner-space" :style="{ height: `${bannerHeight}px` }">
+      <section ref="bannerRef" class="edit-banner" aria-label="编辑请求标题">
+        <div class="banner-info">
+          <div class="banner-title-line">
+            <h1>编辑请求</h1>
+          </div>
+          <p>{{ loading ? '正在加载请求…' : demand?.title || '未命名草稿' }}</p>
+        </div>
+      </section>
+    </div>
     <div class="dw-stack">
       <p v-if="loading" class="dw-card" role="status">正在加载请求…</p>
       <p v-if="notice" class="dw-notice dw-success" role="status">{{ notice }}</p>
@@ -118,3 +130,120 @@ async function save(payload, intent) {
     />
   </DemandWorkspace>
 </template>
+
+<style scoped>
+.edit-banner-space {
+  width: 100%;
+  height: 0;
+  margin-top: -30px;
+}
+
+.edit-banner {
+  position: fixed;
+  top: var(--app-business-header-height);
+  left: 50%;
+  z-index: 90;
+  width: min(calc(100% - 40px), 1160px);
+  min-width: 0;
+  margin: 0;
+  padding: 24px 0 20px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  border: 0;
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: var(--app-page);
+  box-shadow: none;
+  transform: translateX(-50%);
+}
+
+.banner-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.banner-title-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.edit-banner h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #172b45;
+  font-size: clamp(21px, 2.2vw, 29px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-banner p {
+  margin-top: 5px;
+  overflow: hidden;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-stack {
+  display: grid;
+  gap: 18px;
+}
+
+.dw-card,
+.dw-notice {
+  margin: 0;
+  padding: 16px 20px;
+  border: 1px solid var(--app-card-border);
+  border-radius: var(--app-card-radius);
+  background: white;
+  box-shadow: var(--app-card-shadow);
+}
+
+.dw-notice {
+  color: #526174;
+  background: #f8fbff;
+  box-shadow: none;
+}
+
+.dw-success {
+  border-color: #bce5d2;
+  color: #146c43;
+  background: #effaf4;
+}
+
+.dw-error {
+  border-color: #f0cbc6;
+  color: #b42318;
+  background: #fff5f3;
+}
+
+.dw-btn {
+  margin-left: 8px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
+  cursor: pointer;
+}
+
+@media (max-width: 760px) {
+  .edit-banner-space {
+    margin-top: -20px;
+  }
+
+  .edit-banner {
+    width: calc(100% - 28px);
+  }
+}
+</style>

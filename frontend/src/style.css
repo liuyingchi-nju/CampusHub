@@ -31,6 +31,7 @@
   --app-card-shadow: 0 2px 8px rgba(24, 52, 90, 0.05);
   --app-card-padding: 24px;
   --app-section-gap: 24px;
+  --app-business-header-height: 76px;
 
   color-scheme: light;
   font-family: var(--td-font-family);
@@ -40,6 +41,12 @@
   background: var(--app-page);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@media (max-width: 760px) {
+  :root {
+    --app-business-header-height: 68px;
+  }
 }
 
 *,
